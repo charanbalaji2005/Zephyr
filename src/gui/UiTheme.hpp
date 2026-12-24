@@ -8,6 +8,7 @@
 #include <QColor>
 #include <QString>
 
+#include "../config/dotfile_theme.hpp"
 #include "../config/theme.hpp"
 
 class QMenu;
@@ -37,6 +38,14 @@ public:
     // desktop's own palette so "system" mode can follow it.
     static void captureSystemPalette();
 
+    // Reloads dotfile palette/opacity (Aether, pywal, kitty, ghostty).
+    static void reloadDotfileTheme();
+    static const config::DotfileTheme& dotfileTheme();
+
+    // Effective opacity (30..100) and accent color after applying dotfile overrides.
+    static int effectiveOpacity();
+    static QColor effectiveAccent();
+
     static bool isDark();
     static ChromeColors colors();
     static QString styleSheet();
@@ -45,7 +54,8 @@ public:
     static void apply();
 
     // The terminal color scheme for the current settings, resolving
-    // "zephyr-auto" against the chrome's light/dark mode.
+    // "zephyr-auto" against the chrome's light/dark mode and "dotfiles"
+    // against the detected OS / dotfile palette.
     static const config::Theme& terminalTheme();
 
     static QColor toQColor(const config::Rgb& c, int alpha = 255) {

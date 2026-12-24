@@ -151,6 +151,10 @@ public:
 private:
     std::vector<std::vector<Cell>>& grid();
     const std::vector<std::vector<Cell>>& grid() const;
+    std::vector<bool>& grid_wrapped();
+    const std::vector<bool>& grid_wrapped() const;
+    bool is_line_wrapped(int line) const;
+    void advance_line(bool wrapped);
     std::vector<Cell>& row_at(int row);
     const std::vector<Cell>& line_row(int line) const;
     void clear_row(std::vector<Cell>& row, const Attributes& attrs);
@@ -167,8 +171,11 @@ private:
 
     std::vector<std::vector<Cell>> primary_;
     std::vector<std::vector<Cell>> alternate_;
+    std::vector<bool> primary_wrapped_;
+    std::vector<bool> alternate_wrapped_;
     bool alt_active_ = false;
     std::deque<std::vector<Cell>> scrollback_;
+    std::deque<bool> scrollback_wrapped_;
 
     int saved_cursor_row_ = 0;
     int saved_cursor_col_ = 0;

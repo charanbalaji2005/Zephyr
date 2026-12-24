@@ -6,6 +6,7 @@
 // turns changes into Qt signals so open windows re-apply them live.
 // Writes are debounced and always land on disk before the app quits.
 
+#include <QFileSystemWatcher>
 #include <QObject>
 #include <QTimer>
 
@@ -46,6 +47,12 @@ public:
 
     void flush(); // write any pending changes immediately
 
+    // ---- Reset features ----
+    void resetSettings();     // every setting back to the factory default
+    void resetKeybindings();  // every shortcut back to its default
+    void clearSession();      // forget the saved tabs/splits
+    void resetEverything();   // all three
+
 signals:
     void settingsChanged();
     void keybindingsChanged();
@@ -54,6 +61,8 @@ signals:
 private:
     AppContext();
     void scheduleSave();
+    void setupDotfileWatcher();
+    void rearmDotfileWatcher();
 
     std::unique_ptr<config::TerminalConfig> terminal_config_;
     std::unique_ptr<config::Keybindings> keybindings_;
@@ -61,6 +70,8 @@ private:
     std::unique_ptr<config::SessionStore> session_;
     config::TerminalSettings settings_;
     QTimer save_timer_;
+    QFileSystemWatcher dotfile_watcher_;
+    QTimer dotfile_timer_;
     bool settings_dirty_ = false;
     bool keybindings_dirty_ = false;
     bool profiles_dirty_ = false;

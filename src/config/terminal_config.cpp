@@ -66,10 +66,13 @@ const BoolField kBoolFields[] = {
     {"sidebar_visible", &TerminalSettings::sidebar_visible},
     {"animations_enabled", &TerminalSettings::animations_enabled},
     {"reduced_motion", &TerminalSettings::reduced_motion},
+    {"adaptive_opacity", &TerminalSettings::adaptive_opacity},
     {"restore_session", &TerminalSettings::restore_session},
     {"glow_border", &TerminalSettings::glow_border},
     {"frameless_window", &TerminalSettings::frameless_window},
     {"minimal_chrome", &TerminalSettings::minimal_chrome},
+    {"zsh_integration", &TerminalSettings::zsh_integration},
+    {"startup_critter", &TerminalSettings::startup_critter},
 };
 const StrField kStrFields[] = {
     {"default_shell", &TerminalSettings::default_shell},
@@ -111,7 +114,7 @@ void TerminalSettings::sanitize() {
     corner_radius = clamp_int(corner_radius, 0, 32);
     if (!is_hex_color(glow_color)) glow_color = defaults.glow_color;
     if (!is_hex_color(glow_color2)) glow_color2 = defaults.glow_color2;
-    if (max_fps != 30 && max_fps != 60 && max_fps != 120) max_fps = defaults.max_fps;
+    if (max_fps != 30 && max_fps != 60 && max_fps != 120 && max_fps != 144 && max_fps != 240) max_fps = defaults.max_fps;
     if (cursor_style != "block" && cursor_style != "underline" && cursor_style != "bar") {
         cursor_style = defaults.cursor_style;
     }
@@ -147,6 +150,24 @@ void TerminalConfig::settings_from_config() {
     }
     for (const auto& f : kBoolFields) settings_.*f.member = config_.get_bool(f.key, defaults.*f.member);
     for (const auto& f : kStrFields) settings_.*f.member = config_.get(f.key, defaults.*f.member);
+
+    char* end = nullptr;
+    const std::string uv = config_.get("ui_version", "0");
+    settings_.ui_version = static_cast<int>(std::strtol(uv.c_str(), &end, 10));
+    if (settings_.ui_version < 2) {
+        // One-time move to the kitty + zsh look (the old header/sidebar UI is gone).
+        settings_.theme_name = defaults.theme_name;
+        settings_.accent_color = defaults.accent_color;
+        settings_.tab_bar_visible = false;
+        settings_.sidebar_visible = false;
+        settings_.minimal_chrome = false;
+        settings_.glow_border = false;
+        settings_.window_opacity = 100;
+        settings_.padding = defaults.padding;
+        if (settings_.max_fps < 120) settings_.max_fps = 120;
+        settings_.ui_version = 2;
+        migrated_ = true;
+    }
     settings_.sanitize();
 
     settings_.palette = settings_.theme_name == "dark-nord" ? ColorPalette::dark_nord()
@@ -158,11 +179,13 @@ void TerminalConfig::settings_to_config() {
     for (const auto& f : kIntFields) config_.set(f.key, std::to_string(settings_.*f.member));
     for (const auto& f : kBoolFields) config_.set_bool(f.key, settings_.*f.member);
     for (const auto& f : kStrFields) config_.set(f.key, settings_.*f.member);
+    config_.set("ui_version", std::to_string(settings_.ui_version));
 }
 
 bool TerminalConfig::load() {
     bool existed = config_.load();
     settings_from_config();
+    if (migrated_) save(); // persist the one-time migration
     return existed;
 }
 

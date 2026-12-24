@@ -29,7 +29,10 @@ Keybindings::Keybindings(std::string path) : config_(std::move(path)) {
         {"paste", "Ctrl+Shift+V"},
         {"select_all", "Ctrl+Shift+A"},
         {"clear_scrollback", "Ctrl+Shift+K"},
-        {"toggle_sidebar", "Ctrl+Shift+B"},
+        {"reset_terminal", "Ctrl+Shift+Del"},
+        {"next_tab_kitty", "Ctrl+Shift+Right"},
+        {"prev_tab_kitty", "Ctrl+Shift+Left"},
+        {"new_split_kitty", "Ctrl+Shift+Return"},
         {"toggle_fullscreen", "F11"},
         {"increase_font_size", "Ctrl+="},
         {"decrease_font_size", "Ctrl+-"},
@@ -53,6 +56,10 @@ void Keybindings::set(const std::string& action, const std::string& combo) {
 
 void Keybindings::reset(const std::string& action) {
     config_.remove("keybind." + action);
+}
+
+void Keybindings::reset_all() {
+    for (const auto& [action, combo] : defaults_) config_.remove("keybind." + action);
 }
 
 std::string Keybindings::default_combo(const std::string& action) const {

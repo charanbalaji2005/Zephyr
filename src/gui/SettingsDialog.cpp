@@ -41,6 +41,8 @@
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QSysInfo>
+
+#include <functional>
 #include <QTableWidget>
 #include <QTextStream>
 #include <QUrl>
@@ -236,6 +238,7 @@ SettingsDialog::SettingsDialog(QWidget* parent) : QDialog(parent) {
     addPage(QStringLiteral("linux"), QStringLiteral("app-window"), tr("Linux Integration"), buildLinux());
     addPage(QStringLiteral("nix"), QStringLiteral("snowflake"), tr("NixOS"), buildNix());
     addPage(QStringLiteral("performance"), QStringLiteral("zap"), tr("Performance"), buildPerformance());
+    addPage(QStringLiteral("reset"), QStringLiteral("eraser"), tr("Reset"), buildReset());
 
     connect(nav_, &QListWidget::currentRowChanged, this, [this](int row) {
         stack_->setCurrentIndex(row);
@@ -305,14 +308,10 @@ QWidget* SettingsDialog::buildAppearance() {
     ah->addStretch(1);
     form->addRow(tr("Accent color"), accents);
 
-    auto* tabs = new QCheckBox(tr("Show the tab bar"));
+    auto* tabs = new QCheckBox(tr("Always show the tab bar (otherwise only with two or more tabs, like kitty)"));
     tabs->setChecked(s_.tab_bar_visible);
     connect(tabs, &QCheckBox::toggled, this, [this](bool on) { s_.tab_bar_visible = on; commit(); });
     form->addRow(QString(), tabs);
-    auto* side = new QCheckBox(tr("Open the sidebar panel when a window starts"));
-    side->setChecked(s_.sidebar_visible);
-    connect(side, &QCheckBox::toggled, this, [this](bool on) { s_.sidebar_visible = on; commit(); });
-    form->addRow(QString(), side);
 
     auto* bg = pb.card(tr("Transparency & background"));
     auto* opacity = new QSlider(Qt::Horizontal);
@@ -325,8 +324,30 @@ QWidget* SettingsDialog::buildAppearance() {
         commit();
     });
     bg->addRow(tr("Background opacity"), row({opacity, opacity_val}));
-    bg->addRow(QString(), note(tr("Translucency needs a compositing desktop (GNOME, KDE Plasma, Hyprland, Sway, …). "
-                                  "Text always stays fully opaque.")));
+    auto* adapt_op = new QCheckBox(tr("Match background opacity from dotfiles (kitty / ghostty / Aether)"));
+    adapt_op->setChecked(s_.adaptive_opacity);
+    opacity->setEnabled(!s_.adaptive_opacity);
+    connect(adapt_op, &QCheckBox::toggled, this, [this, opacity, opacity_val](bool on) {
+        s_.adaptive_opacity = on;
+        opacity->setEnabled(!on);
+        if (on) {
+            UiTheme::reloadDotfileTheme();
+            opacity_val->setText(QStringLiteral("%1%").arg(
+                UiTheme::dotfileTheme().opacity.value_or(s_.window_opacity)));
+        } else {
+            opacity_val->setText(QStringLiteral("%1%").arg(s_.window_opacity));
+        }
+        commit();
+    });
+    bg->addRow(QString(), adapt_op);
+    if (s_.adaptive_opacity && UiTheme::dotfileTheme().opacity.has_value()) {
+        opacity_val->setText(QStringLiteral("%1%").arg(*UiTheme::dotfileTheme().opacity));
+    }
+    const QString os_name = QString::fromStdString(config::detect_os_name());
+    const QString de_name = QString::fromStdString(config::detect_desktop_env());
+    const QString env_label = de_name.isEmpty() ? os_name : QStringLiteral("%1 · %2").arg(os_name, de_name);
+    bg->addRow(QString(), note(tr("Detected %1. Translucency works on compositing desktops (Hyprland, Sway, "
+                                  "GNOME, KDE Plasma, …). Text always stays fully opaque.").arg(env_label)));
 
     auto* image = new QLineEdit(QString::fromStdString(s_.background_image));
     image->setPlaceholderText(tr("No image"));
@@ -425,6 +446,13 @@ QWidget* SettingsDialog::buildColors() {
     list->setIconSize(QSize(64, 16));
     list->setMinimumHeight(220);
     auto* preview = new ThemePreview;
+    const auto& dt = UiTheme::dotfileTheme();
+    const QString dt_label = dt.found
+        ? tr("Follow OS & dotfiles   (%1)").arg(QString::fromStdString(dt.source))
+        : tr("Follow OS & dotfiles   (auto)");
+    auto* dot_item = new QListWidgetItem(theme_swatch(dt.found ? dt.theme : UiTheme::terminalTheme()),
+                                         dt_label, list);
+    dot_item->setData(Qt::UserRole, QStringLiteral("dotfiles"));
     auto* auto_item = new QListWidgetItem(theme_swatch(UiTheme::terminalTheme()),
                                           tr("Zephyr (follows light/dark mode)"), list);
     auto_item->setData(Qt::UserRole, QStringLiteral("zephyr-auto"));
@@ -500,6 +528,19 @@ QWidget* SettingsDialog::buildTerminal() {
     clip->addRow(QString(), confirm);
     clip->addRow(QString(), note(tr("Pasted text always has control characters removed, so a clipboard can't "
                                     "inject escape sequences.")));
+
+    auto* zshc = pb.card(tr("zsh look"));
+    auto* zsh = new QCheckBox(tr("Zephyr zsh look: powerline prompt, git status, completion menu, plugins"));
+    zsh->setChecked(s_.zsh_integration);
+    connect(zsh, &QCheckBox::toggled, this, [this](bool on) { s_.zsh_integration = on; commit(); });
+    zshc->addRow(QString(), zsh);
+    auto* critter = new QCheckBox(tr("Greet new zsh sessions with a pixel creature and system info"));
+    critter->setChecked(s_.startup_critter);
+    connect(critter, &QCheckBox::toggled, this, [this](bool on) { s_.startup_critter = on; commit(); });
+    zshc->addRow(QString(), critter);
+    zshc->addRow(QString(), note(tr("Applies to new zsh panes. Your ~/.zshrc is still loaded first; set "
+                                    "ZEPHYR_KEEP_PROMPT=1 in it to keep your own prompt. Run <b>critter</b> "
+                                    "for another creature, <b>critter -n 25</b> for a specific one.")));
     return pb.done();
 }
 
@@ -1146,8 +1187,10 @@ QWidget* SettingsDialog::buildPerformance() {
     auto* form = pb.card();
     auto* fps = new QComboBox;
     fps->addItem(tr("30 frames per second (lowest power)"), 30);
-    fps->addItem(tr("60 frames per second (default)"), 60);
-    fps->addItem(tr("120 frames per second (high refresh displays)"), 120);
+    fps->addItem(tr("60 frames per second"), 60);
+    fps->addItem(tr("120 frames per second (default)"), 120);
+    fps->addItem(tr("144 frames per second"), 144);
+    fps->addItem(tr("240 frames per second (high refresh displays)"), 240);
     fps->setCurrentIndex(std::max(0, fps->findData(s_.max_fps)));
     connect(fps, &QComboBox::currentIndexChanged, this, [this, fps](int) {
         s_.max_fps = fps->currentData().toInt();
@@ -1156,6 +1199,44 @@ QWidget* SettingsDialog::buildPerformance() {
     form->addRow(tr("Maximum repaint rate"), fps);
     form->addRow(QString(), note(tr("When idle, the only timer is the cursor blink (disable blinking for zero "
                                     "wake-ups). Large scrollback uses more memory: roughly 40 bytes per cell.")));
+    return pb.done();
+}
+
+// ---- Reset -----------------------------------------------------------------------------------------------
+
+QWidget* SettingsDialog::buildReset() {
+    PageBuilder pb(tr("Reset"), tr("Put Zephyr back to how it shipped. Profiles and SSH hosts are never touched."));
+    auto* form = pb.card();
+    auto confirm = [this](const QString& what) {
+        return QMessageBox::question(this, tr("Reset?"), tr("Reset %1? This can't be undone.").arg(what),
+                                     QMessageBox::Reset | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Reset;
+    };
+    auto add = [&](const QString& label, const QString& help, const QString& what, std::function<void()> fn) {
+        auto* b = new QPushButton(label);
+        connect(b, &QPushButton::clicked, this, [this, confirm, what, fn]() {
+            if (!confirm(what)) return;
+            fn();
+            emit reopenRequested(QStringLiteral("reset")); // rebuild the dialog from the new values
+        });
+        form->addRow(b, note(help));
+    };
+    auto& ctx = AppContext::instance();
+    add(tr("Reset Settings"), tr("Appearance, fonts, terminal, animations and performance back to defaults."),
+        tr("all settings"), [&ctx]() { ctx.resetSettings(); });
+    add(tr("Reset Keybindings"), tr("Every shortcut back to its default."), tr("all keybindings"),
+        [&ctx]() { ctx.resetKeybindings(); });
+    add(tr("Clear Saved Session"), tr("Forget the tabs and splits restored at the next launch."),
+        tr("the saved session"), [&ctx]() { ctx.clearSession(); });
+    auto* all = new QPushButton(tr("Reset Everything"));
+    all->setObjectName(QStringLiteral("Primary"));
+    connect(all, &QPushButton::clicked, this, [this, confirm, &ctx]() {
+        if (!confirm(tr("settings, keybindings and the saved session"))) return;
+        ctx.resetEverything();
+        emit reopenRequested(QStringLiteral("reset"));
+    });
+    form->addRow(all, note(tr("All of the above at once.")));
+    form->addRow(QString(), note(tr("To reset a single terminal (clear screen, scrollback and modes) use "
+                                    "<b>Reset Terminal</b>, Ctrl+Shift+Delete.")));
     return pb.done();
 }
 

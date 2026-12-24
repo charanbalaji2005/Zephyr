@@ -37,6 +37,10 @@ public:
     // queries (DSR cursor-position report, primary Device Attributes).
     // The frontend writes these to the PTY; calling this drains the queue.
     std::string take_responses();
+
+    // Back to the power-on state (pending sequences, attributes, keyboard
+    // protocol flags). Used by the frontend's full terminal reset.
+    void reset();
     bool has_responses() const { return !responses_.empty(); }
 
 private:

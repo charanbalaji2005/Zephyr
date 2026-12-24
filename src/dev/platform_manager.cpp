@@ -73,24 +73,9 @@ int PlatformManager::handle_vscode(const std::vector<std::string>& argv) {
     if (action == "enable" || action == "auto") {
         std::string new_settings = R"({
     "terminal.integrated.profiles.linux": {
-        "Zephyr Shell": {
+        "Zephyr": {
             "path": ")" + target_bin + R"(",
             "icon": "terminal",
-            "overrideName": true
-        },
-        "zephyr-shell": {
-            "path": ")" + target_bin + R"(",
-            "icon": "terminal",
-            "overrideName": true
-        },
-        "Zephyr Terminal": {
-            "path": ")" + target_gui + R"(",
-            "icon": "terminal-tmux",
-            "overrideName": true
-        },
-        "zephyr": {
-            "path": ")" + target_gui + R"(",
-            "icon": "terminal-tmux",
             "overrideName": true
         },
         "bash": {
@@ -101,7 +86,7 @@ int PlatformManager::handle_vscode(const std::vector<std::string>& argv) {
             "path": "zsh"
         }
     },
-    "terminal.integrated.defaultProfile.linux": "Zephyr Shell"
+    "terminal.integrated.defaultProfile.linux": "Zephyr"
 })";
 
         for (const auto& [name, path] : ide_paths) {
@@ -115,9 +100,8 @@ int PlatformManager::handle_vscode(const std::vector<std::string>& argv) {
         }
 
         std::cout << "\n\033[1;32m✔ Zephyr Terminal successfully configured across all IDEs and editors!\033[0m\n"
-                  << "  Profile Names: 'Zephyr Shell', 'zephyr-shell', 'Zephyr Terminal', 'zephyr'\n"
+                  << "  Profile Name : 'Zephyr'\n"
                   << "  Target Shell : " << target_bin << "\n"
-                  << "  Target GUI   : " << target_gui << "\n"
                   << "  Configured IDEs: VS Code, Antigravity IDE, Code - OSS, VSCodium, Cursor, Windsurf\n\n";
         return 0;
     }

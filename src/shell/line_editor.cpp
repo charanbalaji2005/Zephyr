@@ -24,6 +24,8 @@
 #include <sstream>
 #include <sys/ioctl.h>
 #include <termios.h>
+#include <fstream>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 namespace zephyr::shell {
@@ -53,6 +55,25 @@ struct RawModeScope {
     ~RawModeScope() {
         if (active) {
             tcsetattr(STDIN_FILENO, TCSANOW, &original_termios);
+        }
+    }
+};
+
+struct BracketedPasteScope {
+    std::ostream& out;
+    bool active = false;
+
+    BracketedPasteScope(std::ostream& os, bool enabled) : out(os), active(enabled) {
+        if (active) {
+            out << "\033[?2004h";
+            out.flush();
+        }
+    }
+
+    ~BracketedPasteScope() {
+        if (active) {
+            out << "\033[?2004l";
+            out.flush();
         }
     }
 };
@@ -191,216 +212,160 @@ bool LineEditor::is_terminal_interactive() {
     return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
 }
 
-std::string LineEditor::build_date_badge(const std::string& cwd) {
-    std::string dir = format_cwd(cwd);
+namespace {
 
-    // ── Time ──
+std::string detect_os_nerd_icon() {
+    std::ifstream osrel("/etc/os-release");
+    std::string line;
+    while (std::getline(osrel, line)) {
+        if (line.rfind("ID=", 0) == 0) {
+            std::string id = line.substr(3);
+            if (id.find("fedora") != std::string::npos) return "\uf30a ";
+            if (id.find("arch") != std::string::npos) return "\uf303 ";
+            if (id.find("ubuntu") != std::string::npos) return "\uf31b ";
+            if (id.find("debian") != std::string::npos) return "\uf306 ";
+            if (id.find("nixos") != std::string::npos) return "\uf313 ";
+            if (id.find("opensuse") != std::string::npos) return "\uf314 ";
+            break;
+        }
+    }
+    return "\uf31a ";
+}
+
+std::string shorten_path_3(const std::string& dir) {
+    if (dir.empty() || dir == "~" || dir == "/") return dir;
+    std::vector<std::string> parts;
+    std::istringstream ss(dir);
+    std::string seg;
+    while (std::getline(ss, seg, '/')) {
+        if (!seg.empty()) parts.push_back(seg);
+    }
+    if (parts.size() <= 3) return dir;
+    return ".../" + parts[parts.size() - 2] + "/" + parts.back();
+}
+
+int utf8_cols(const std::string& s) {
+    int count = 0;
+    for (unsigned char c : s) {
+        if ((c & 0xC0) != 0x80) ++count;
+    }
+    return count;
+}
+
+} // namespace
+
+std::string LineEditor::build_date_badge(const std::string& cwd, int last_exit, long long duration_sec) {
+    std::string dir = shorten_path_3(format_cwd(cwd));
+
+    // User & Host
+    std::string user = "user";
+    if (struct passwd* pw = getpwuid(geteuid()); pw && pw->pw_name) user = pw->pw_name;
+    char hname[256] = "localhost";
+    gethostname(hname, sizeof(hname));
+    std::string host(hname);
+    if (auto dot = host.find('.'); dot != std::string::npos) host = host.substr(0, dot);
+
+    // Time HH:MM:SS
     std::time_t now_t = std::time(nullptr);
     std::tm* local_tm = std::localtime(&now_t);
-    char time_buf[64];
-    std::strftime(time_buf, sizeof(time_buf), "%a %d %b  -  %H:%M", local_tm);
+    char time_buf[16];
+    std::strftime(time_buf, sizeof(time_buf), "%H:%M:%S", local_tm);
 
-    // ── Context ──
+    // Git context
     auto git_status = dev::GitIntel::inspect_directory(cwd.empty() ? "." : cwd);
-    std::string dir_icon = dev::IconProvider::icon_for_directory(dir, git_status.is_git_repo);
-    std::string lang_icon = detect_project_language(cwd);
+    std::string git_text;
+    bool git_dirty = false;
+    if (git_status.is_git_repo && !git_status.branch_name.empty()) {
+        git_text = git_status.branch_name;
+        if (git_status.staged_count > 0) { git_text += "+"; git_dirty = true; }
+        if (git_status.unstaged_count > 0 || git_status.untracked_count > 0) { git_text += "!"; git_dirty = true; }
+    }
 
-    // ── Animated spinner (Braille, time-based) ──
-    icons::Spinner spin(icons::SpinnerStyle::Braille, 8.0);
-    std::string spin_str = spin.frame();
+    // Nerd Font glyphs (enabled by default unless ZEPHYR_NERD=0)
+    const char* nerd_env = std::getenv("ZEPHYR_NERD");
+    bool nerd = (!nerd_env || std::string(nerd_env) != "0");
+    std::string sep = nerd ? "\ue0b0" : "";
+    std::string end_cap = nerd ? "\ue0b0" : "▌";
+    std::string os_icon = nerd ? detect_os_nerd_icon() : "";
+    std::string dir_icon = nerd ? "\uf07b " : "";
+    std::string git_icon = nerd ? "\ue0a0 " : "⎇ ";
+
+    // Catppuccin Mocha palette matching ZshIntegration
+    const std::string c1 = fg_rgb(203, 166, 247);     // #cba6f7
+    const std::string bg_c1 = bg_rgb(203, 166, 247);
+    const std::string c2 = fg_rgb(137, 180, 250);     // #89b4fa
+    const std::string bg_c2 = bg_rgb(137, 180, 250);
+    const std::string c3 = git_dirty ? fg_rgb(249, 226, 175) : fg_rgb(166, 227, 161);
+    const std::string bg_c3 = git_dirty ? bg_rgb(249, 226, 175) : bg_rgb(166, 227, 161);
+    const std::string ok_fg = fg_rgb(166, 227, 161);  // #a6e3a1
+    const std::string ink = fg_rgb(17, 17, 27);       // #11111b
+    const std::string err = fg_rgb(243, 139, 168);    // #f38ba8
+    const std::string warn = fg_rgb(249, 226, 175);   // #f9e2af
+    const std::string line = fg_rgb(69, 71, 90);      // #45475a
+    const std::string muted = fg_rgb(127, 132, 156);  // #7f849c
+
+    std::ostringstream left;
+    left << line << "╭─\033[0m"
+         << c1 << "░▒▓"
+         << bg_c1 << ink << "\033[1m " << os_icon << user << "@" << host << " \033[22m"
+         << bg_c2 << c1 << sep << ink << " " << dir_icon << dir << " ";
+
+    int left_cols = 2 + 3 + utf8_cols(os_icon) + utf8_cols(user) + 1 + utf8_cols(host) + 2
+                    + utf8_cols(sep) + 1 + utf8_cols(dir_icon) + utf8_cols(dir) + 1;
+
+    std::string last_fg = c2;
+    if (!git_text.empty()) {
+        left << bg_c3 << c2 << sep << ink << " " << git_icon << git_text << " ";
+        left_cols += utf8_cols(sep) + 1 + utf8_cols(git_icon) + utf8_cols(git_text) + 1;
+        last_fg = c3;
+    }
+    left << "\033[49m" << last_fg << end_cap << "\033[0m";
+    left_cols += utf8_cols(end_cap);
+
+    // Right status: ✔ / ✘ ec, optional duration, HH:MM:SS
+    std::ostringstream right;
+    int right_cols = 0;
+    if (last_exit == 0) {
+        right << ok_fg << "✔\033[0m";
+        right_cols += 1;
+    } else {
+        std::string ec_s = std::to_string(last_exit);
+        right << err << "✘ " << ec_s << "\033[0m";
+        right_cols += 2 + static_cast<int>(ec_s.size());
+    }
+    if (duration_sec >= 2) {
+        std::string dur;
+        if (duration_sec >= 3600) {
+            dur = std::to_string(duration_sec / 3600) + "h" + std::to_string((duration_sec % 3600) / 60) + "m";
+        } else if (duration_sec >= 60) {
+            dur = std::to_string(duration_sec / 60) + "m" + std::to_string(duration_sec % 60) + "s";
+        } else {
+            dur = std::to_string(duration_sec) + "s";
+        }
+        right << " " << warn << dur << "\033[0m";
+        right_cols += 1 + static_cast<int>(dur.size());
+    }
+    right << " " << muted << time_buf << "\033[0m";
+    right_cols += 1 + 8;
+
+    int term_cols = 80;
+    struct winsize ws{};
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) {
+        term_cols = ws.ws_col;
+    }
+    int fill = std::max(1, term_cols - left_cols - right_cols - 2);
 
     std::ostringstream ss;
-    ss << "\033[0m";
-
-    // ══════════════════════════════════════════════════════════════════
-    // SEGMENT 1 ── Clock / SSH  ──  Deep Space Blue  #101830
-    // ══════════════════════════════════════════════════════════════════
-    const char* ssh_conn   = std::getenv("SSH_CONNECTION");
-    const char* ssh_client = std::getenv("SSH_CLIENT");
-    bool is_ssh = (ssh_conn || ssh_client);
-
-    if (is_ssh) {
-        char hname[256] = "remote";
-        gethostname(hname, sizeof(hname));
-        std::string u = "user";
-        struct passwd* pw = getpwuid(geteuid());
-        if (pw && pw->pw_name) u = pw->pw_name;
-        // SSH: vivid magenta badge
-        ss << bg_rgb(140, 30, 180) << "\033[38;2;255;230;255;1m"
-           << "  " << u << "@" << hname << " "
-           << "\033[0m"
-           << bg_rgb(13, 42, 74) << fg_rgb(140, 30, 180) << "\uE0B0"
-           << "\033[0m";
-    } else {
-        // Clock badge: deep navy BG, sky-blue clock icon + animated spinner
-        ss << bg_rgb(16, 24, 56) << "\033[38;2;160;200;255;1m"
-           << " \uE381 "          // nf-mdi-clock_outline
-           << "\033[38;2;80;180;255m" << spin_str << " "   // animated spinner cyan
-           << "\033[38;2;200;225;255;1m" << time_buf << " "
-           << "\033[0m";
-        // Powerline right arrow → into directory segment
-        ss << bg_rgb(13, 42, 74) << fg_rgb(16, 24, 56) << "\uE0B0" << "\033[0m";
-    }
-
-    // ══════════════════════════════════════════════════════════════════
-    // SEGMENT 2 ── Directory  ──  Ocean Navy  #0d2a4a
-    // ══════════════════════════════════════════════════════════════════
-    ss << bg_rgb(13, 42, 74) << "\033[38;2;100;210;255;1m"
-       << " " << dir_icon;
-
-    // Gradient on path chars: teal #5ae0d0 → sky #a8f0ff
-    {
-        int n = static_cast<int>(dir.size());
-        for (int i = 0; i < n; ++i) {
-            float t = (n > 1) ? static_cast<float>(i) / (n - 1) : 0.0f;
-            int r = 90  + static_cast<int>((168 - 90)  * t);
-            int g = 224 + static_cast<int>((240 - 224) * t);
-            int b = 208 + static_cast<int>((255 - 208) * t);
-            ss << fg_rgb(r, g, b) << dir[i];
-        }
-    }
-
-    // Language icon pill (dim amber)
-    if (!lang_icon.empty()) {
-        ss << "  \033[38;2;255;200;80;2m" << lang_icon << "\033[0m"
-           << bg_rgb(13, 42, 74);
-    }
-    ss << " ";
-
-    // ══════════════════════════════════════════════════════════════════
-    // SEGMENT 3 ── Git  ──  State-colour BG
-    // ══════════════════════════════════════════════════════════════════
-    if (git_status.is_git_repo && !git_status.branch_name.empty()) {
-        std::string branch = git_status.branch_name;
-        bool is_dirty = (git_status.unstaged_count > 0 ||
-                         git_status.staged_count   > 0 ||
-                         git_status.untracked_count > 0);
-        bool is_sync  = (git_status.ahead_count > 0 || git_status.behind_count > 0);
-
-        int bg_r, bg_g, bg_b, fg_r, fg_g, fg_b;
-        const char* state_badge;
-        if (is_dirty) {
-            bg_r=72; bg_g=38; bg_b=0;      // amber-dark
-            fg_r=255; fg_g=185; fg_b=60;   // amber-bright
-            state_badge = "✦";
-        } else if (is_sync) {
-            bg_r=40; bg_g=20; bg_b=88;     // violet-dark
-            fg_r=180; fg_g=140; fg_b=255;  // violet-bright
-            state_badge = "\uE0A0";        // nf-powerline-branch_alt
-        } else {
-            bg_r=8; bg_g=52; bg_b=32;      // forest-dark
-            fg_r=72; fg_g=240; fg_b=152;   // emerald
-            state_badge = "✔";
-        }
-
-        // Arrow into git segment
-        ss << bg_rgb(bg_r, bg_g, bg_b) << fg_rgb(13, 42, 74) << "\uE0B0" << "\033[0m";
-
-        // Branch icon + gradient branch name
-        ss << bg_rgb(bg_r, bg_g, bg_b) << "\033[1m"
-           << fg_rgb(fg_r, fg_g, fg_b)
-           << "  ";  // nf-dev-git_branch
-
-        int n = static_cast<int>(branch.size());
-        for (int i = 0; i < n; ++i) {
-            float t = (n > 1) ? static_cast<float>(i) / (n - 1) : 0.5f;
-            int r = fg_r - static_cast<int>(50 * (1.0f - t));
-            int g = fg_g - static_cast<int>(50 * (1.0f - t));
-            int b = fg_b - static_cast<int>(50 * (1.0f - t));
-            ss << fg_rgb(std::max(0,r), std::max(0,g), std::max(0,b)) << branch[i];
-        }
-
-        // Status counts
-        ss << " " << fg_rgb(fg_r, fg_g, fg_b);
-        if (git_status.ahead_count  > 0) ss << " ↑" << git_status.ahead_count;
-        if (git_status.behind_count > 0) ss << " ↓" << git_status.behind_count;
-        if (git_status.staged_count > 0) ss << " ●" << git_status.staged_count;
-        if (git_status.unstaged_count>0) ss << " ✚" << git_status.unstaged_count;
-        if (git_status.untracked_count>0)ss << " ?" << git_status.untracked_count;
-
-        ss << " " << state_badge << " "
-           << "\033[0m"
-           << fg_rgb(bg_r, bg_g, bg_b) << "\uE0B0" << "\033[0m";
-    } else {
-        // No git: close directory arrow
-        ss << "\033[0m" << fg_rgb(13, 42, 74) << "\uE0B0" << "\033[0m";
-    }
-
+    ss << left.str() << line;
+    for (int i = 0; i < fill; ++i) ss << "─";
+    ss << " \033[0m" << right.str();
     return ss.str();
 }
 
-std::string LineEditor::build_powerline_prompt(const std::string& /*cwd*/) {
-    std::string user = "user";
-    uid_t uid = geteuid();
-    struct passwd* pw = getpwuid(uid);
-    if (pw && pw->pw_name) user = pw->pw_name;
-
-    // Time-based animation phase
-    struct timespec ts_now;
-    clock_gettime(CLOCK_MONOTONIC, &ts_now);
-    double phase4 = std::fmod(static_cast<double>(ts_now.tv_sec) + ts_now.tv_nsec / 1e9, 4.0) / 4.0;
-    double beat   = (phase4 < 0.5) ? phase4 * 2.0 : (1.0 - phase4) * 2.0;
-
-    // Arrow hue cycles: Cyan → Violet → Gold → Cyan
-    double arrow_phase = std::fmod(static_cast<double>(ts_now.tv_sec) * 0.5 + ts_now.tv_nsec / 2e9, 3.0);
-    int ar, ag, ab;
-    if (arrow_phase < 1.0) {
-        float t = static_cast<float>(arrow_phase);
-        ar = static_cast<int>( 20 + (160 -  20) * t);
-        ag = static_cast<int>(200 + ( 40 - 200) * t);
-        ab = 255;
-    } else if (arrow_phase < 2.0) {
-        float t = static_cast<float>(arrow_phase - 1.0);
-        ar = static_cast<int>(160 + (255 - 160) * t);
-        ag = static_cast<int>( 40 + (215 -  40) * t);
-        ab = static_cast<int>(255 + (  0 - 255) * t);
-    } else {
-        float t = static_cast<float>(arrow_phase - 2.0);
-        ar = static_cast<int>(255 + ( 20 - 255) * t);
-        ag = static_cast<int>(215 + (200 - 215) * t);
-        ab = static_cast<int>(  0 + (255 -   0) * t);
-    }
-    ar = std::max(0, std::min(255, ar));
-    ag = std::max(0, std::min(255, ag));
-    ab = std::max(0, std::min(255, ab));
-
-    std::ostringstream ss;
-    ss << "\033[0m";
-
-    if (uid == 0) {
-        // Root: electric crimson
-        ss << bg_rgb(160, 16, 16) << "\033[38;2;255;210;210;1m"
-           << " ⚡ root "
-           << "\033[0m" << fg_rgb(160, 16, 16) << "\uE0B0"
-           << "\033[0m"
-           << " \033[1m" << fg_rgb(255, 80, 80) << "❯\033[0m ";
-    } else {
-        // User: animated deep purple → violet badge
-        int bg_r = 80  + static_cast<int>(32  * beat);
-        int bg_g = 18  + static_cast<int>(12  * beat);
-        int bg_b = 155 + static_cast<int>(65  * beat);
-
-        ss << bg_rgb(bg_r, bg_g, bg_b)
-           << "\033[38;2;255;235;200;1m"
-           << "  ";       // nf-fa-user_circle
-
-        // Username: Gold → Amber gradient
-        int n = static_cast<int>(user.size());
-        for (int i = 0; i < n; ++i) {
-            float t = (n > 1) ? static_cast<float>(i) / (n - 1) : 0.5f;
-            int r = 255;
-            int g = 215 - static_cast<int>(70 * t);
-            int b =   0 + static_cast<int>(30 * t);
-            ss << fg_rgb(r, g, b) << user[i];
-        }
-
-        ss << " "
-           << "\033[0m" << fg_rgb(bg_r, bg_g, bg_b) << "\uE0B0"
-           << "\033[0m"
-           << " \033[1m" << fg_rgb(ar, ag, ab) << "❯\033[0m ";
-    }
-
-    return ss.str();
+std::string LineEditor::build_powerline_prompt(const std::string& /*cwd*/, int last_exit) {
+    const std::string line = fg_rgb(69, 71, 90);
+    const std::string arrow = (last_exit == 0) ? fg_rgb(203, 166, 247) : fg_rgb(243, 139, 168);
+    return "\033[0m" + line + "╰─\033[0m" + arrow + "❯\033[0m ";
 }
 
 void LineEditor::draw_history_preview(
@@ -461,6 +426,7 @@ std::string LineEditor::read_line(
     std::string cwd = cwd_buf;
 
     RawModeScope raw;
+    BracketedPasteScope bracketed_paste(out, raw.active);
     std::string current_line;
     std::string original_line;
     std::string current_suggestion;
@@ -644,6 +610,65 @@ std::string LineEditor::read_line(
                     cursor_pos = static_cast<int>(current_line.size());
                     update_suggestion();
                     redraw();
+                    continue;
+                }
+
+                // Bracketed paste: \033[200~ ... \033[201~
+                if (seq[1] == '2') {
+                    std::string tail;
+                    char ch = 0;
+                    while (tail.size() < 8 && read(STDIN_FILENO, &ch, 1) > 0) {
+                        tail.push_back(ch);
+                        if (static_cast<unsigned char>(ch) >= 0x40 && static_cast<unsigned char>(ch) <= 0x7E) {
+                            break;
+                        }
+                    }
+                    if (tail == "00~") {
+                        std::string pasted;
+                        constexpr char kEnd[] = "\033[201~";
+                        constexpr std::size_t kEndLen = sizeof(kEnd) - 1;
+                        while (read(STDIN_FILENO, &ch, 1) > 0) {
+                            pasted.push_back(ch);
+                            if (pasted.size() >= kEndLen &&
+                                pasted.compare(pasted.size() - kEndLen, kEndLen, kEnd) == 0) {
+                                pasted.resize(pasted.size() - kEndLen);
+                                break;
+                            }
+                        }
+                        // Strip trailing newlines and collapse internal newlines to single
+                        // spaces so multi-line pastes stay on one line and never auto-run.
+                        while (!pasted.empty() && (pasted.back() == '\n' || pasted.back() == '\r')) {
+                            pasted.pop_back();
+                        }
+                        std::string sanitized;
+                        sanitized.reserve(pasted.size());
+                        bool prev_space = false;
+                        for (std::size_t i = 0; i < pasted.size(); ++i) {
+                            unsigned char uc = static_cast<unsigned char>(pasted[i]);
+                            if (uc == '\r' || uc == '\n') {
+                                if (uc == '\r' && i + 1 < pasted.size() && pasted[i + 1] == '\n') ++i;
+                                if (!prev_space && !sanitized.empty()) {
+                                    sanitized.push_back(' ');
+                                    prev_space = true;
+                                }
+                                continue;
+                            }
+                            if (uc == '\t') {
+                                sanitized.push_back(' ');
+                                prev_space = true;
+                                continue;
+                            }
+                            if (uc < 0x20 || uc == 0x7F) continue;
+                            sanitized.push_back(static_cast<char>(uc));
+                            prev_space = (uc == ' ');
+                        }
+                        if (!sanitized.empty()) {
+                            current_line.insert(static_cast<std::size_t>(cursor_pos), sanitized);
+                            cursor_pos += static_cast<int>(sanitized.size());
+                            update_suggestion();
+                            redraw();
+                        }
+                    }
                     continue;
                 }
 

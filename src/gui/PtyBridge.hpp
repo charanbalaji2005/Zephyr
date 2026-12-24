@@ -43,6 +43,9 @@ public:
     bool start(const LaunchSpec& spec);
     void write(const QByteArray& data);
     void resize(int rows, int cols);
+    // Full reset (kitty's "clear_terminal reset"): fresh screen, scrollback,
+    // modes and parser state, then asks the shell to redraw its prompt.
+    void resetTerminal();
 
     vt::ScreenBuffer& screen() { return screen_; }
     const vt::ScreenBuffer& screen() const { return screen_; }

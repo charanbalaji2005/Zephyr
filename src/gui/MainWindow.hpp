@@ -19,9 +19,8 @@ class QTabBar;
 namespace zephyr::gui {
 
 class CommandPalette;
-class IconButton;
+class KittyTabBar;
 class SettingsDialog;
-class Sidebar;
 class TabPage;
 class TerminalPane;
 class WindowFrame;
@@ -44,7 +43,6 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* e) override;
-    bool eventFilter(QObject* obj, QEvent* e) override; // header drag in frameless mode
 
 private:
     void buildUi();
@@ -70,18 +68,15 @@ private:
     LaunchSpec resolveSpec(const std::string& profile, const std::string& cwd) const;
     LaunchSpec defaultSpec() const;
 
-    QWidget* header_ = nullptr;
-    QTabBar* tabs_ = nullptr;
+    QTabBar* tabs_ = nullptr;          // hidden model
+    KittyTabBar* kitty_tabs_ = nullptr; // what is painted
     QStackedWidget* pages_ = nullptr;
-    Sidebar* sidebar_ = nullptr;
     CommandPalette* palette_ = nullptr;
     QMenu* new_tab_menu_ = nullptr;
-    QList<IconButton*> header_buttons_;
     QHash<QString, QAction*> actions_;
     QList<QAction*> dynamic_actions_; // profiles / hosts / themes for the palette
     QPointer<SettingsDialog> settings_;
     WindowFrame* frame_ = nullptr;
-    QWidget* window_controls_ = nullptr; // min / max / close, shown when frameless
     bool frameless_ = false;
     bool closing_ = false;
 };

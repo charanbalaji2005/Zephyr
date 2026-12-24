@@ -87,27 +87,17 @@ std::string get_gui_binary_path() {
 }
 
 // Safely merge VS Code style terminal profile into settings.json across Linux, macOS, and Windows/WSL
-std::string merge_vscode_profile(const std::string& existing_json, const std::string& shell_bin, const std::string& gui_bin) {
-    if (existing_json.find("\"Zephyr Shell\"") != std::string::npos && existing_json.find("\"Zephyr Terminal\"") != std::string::npos) {
+std::string merge_vscode_profile(const std::string& existing_json, const std::string& shell_bin, const std::string& /*gui_bin*/) {
+    if (existing_json.find("\"Zephyr\"") != std::string::npos) {
         return existing_json; // Already registered
     }
 
     if (existing_json.empty() || existing_json == "{}") {
         return R"({
     "terminal.integrated.profiles.linux": {
-        "Zephyr Shell": {
+        "Zephyr": {
             "path": ")" + shell_bin + R"(",
             "icon": "terminal",
-            "overrideName": true
-        },
-        "zephyr-shell": {
-            "path": ")" + shell_bin + R"(",
-            "icon": "terminal",
-            "overrideName": true
-        },
-        "Zephyr Terminal": {
-            "path": ")" + gui_bin + R"(",
-            "icon": "terminal-tmux",
             "overrideName": true
         },
         "bash": {
@@ -119,43 +109,33 @@ std::string merge_vscode_profile(const std::string& existing_json, const std::st
         }
     },
     "terminal.integrated.profiles.osx": {
-        "Zephyr Shell": {
+        "Zephyr": {
             "path": ")" + shell_bin + R"(",
             "icon": "terminal",
-            "overrideName": true
-        },
-        "Zephyr Terminal": {
-            "path": ")" + gui_bin + R"(",
-            "icon": "terminal-tmux",
             "overrideName": true
         }
     },
     "terminal.integrated.profiles.windows": {
-        "Zephyr Shell": {
+        "Zephyr": {
             "path": "wsl.exe",
             "args": ["-e", "zephyr-shell"],
             "icon": "terminal"
         }
     },
-    "terminal.integrated.defaultProfile.linux": "Zephyr Shell"
+    "terminal.integrated.defaultProfile.linux": "Zephyr"
 })";
     }
 
-    // Safely insert profile entries before closing bracket
+    // Safely insert profile entry before closing bracket
     std::string out = existing_json;
     size_t profiles_pos = out.find("\"terminal.integrated.profiles.linux\"");
     if (profiles_pos != std::string::npos) {
         size_t brace_open = out.find('{', profiles_pos);
         if (brace_open != std::string::npos) {
             std::string snippet = R"(
-        "Zephyr Shell": {
+        "Zephyr": {
             "path": ")" + shell_bin + R"(",
             "icon": "terminal",
-            "overrideName": true
-        },
-        "Zephyr Terminal": {
-            "path": ")" + gui_bin + R"(",
-            "icon": "terminal-tmux",
             "overrideName": true
         },)";
             out.insert(brace_open + 1, snippet);
@@ -168,19 +148,14 @@ std::string merge_vscode_profile(const std::string& existing_json, const std::st
     if (last_brace != std::string::npos) {
         std::string section = R"(,
     "terminal.integrated.profiles.linux": {
-        "Zephyr Shell": {
+        "Zephyr": {
             "path": ")" + shell_bin + R"(",
             "icon": "terminal",
-            "overrideName": true
-        },
-        "Zephyr Terminal": {
-            "path": ")" + gui_bin + R"(",
-            "icon": "terminal-tmux",
             "overrideName": true
         }
     },
     "terminal.integrated.profiles.osx": {
-        "Zephyr Shell": {
+        "Zephyr": {
             "path": ")" + shell_bin + R"(",
             "icon": "terminal",
             "overrideName": true
@@ -223,7 +198,7 @@ public:
                 info.is_installed = true;
                 info.config_path = path;
                 std::string contents = read_file(path);
-                info.is_registered = (contents.find("Zephyr Shell") != std::string::npos);
+                info.is_registered = (contents.find("\"Zephyr\"") != std::string::npos || contents.find("Zephyr Shell") != std::string::npos);
                 break;
             }
         }
@@ -281,7 +256,7 @@ public:
                 info.is_installed = true;
                 info.config_path = (path.find("settings.json") != std::string::npos) ? path : (home + "/.config/Antigravity/User/settings.json");
                 std::string contents = read_file(info.config_path);
-                info.is_registered = (contents.find("Zephyr Shell") != std::string::npos);
+                info.is_registered = (contents.find("\"Zephyr\"") != std::string::npos || contents.find("Zephyr Shell") != std::string::npos);
                 break;
             }
         }
@@ -331,7 +306,7 @@ public:
                 info.is_installed = true;
                 info.config_path = path;
                 std::string contents = read_file(path);
-                info.is_registered = (contents.find("Zephyr Shell") != std::string::npos);
+                info.is_registered = (contents.find("\"Zephyr\"") != std::string::npos || contents.find("Zephyr Shell") != std::string::npos);
                 break;
             }
         }
@@ -380,7 +355,7 @@ public:
                 info.is_installed = true;
                 info.config_path = path;
                 std::string contents = read_file(path);
-                info.is_registered = (contents.find("Zephyr Shell") != std::string::npos);
+                info.is_registered = (contents.find("\"Zephyr\"") != std::string::npos || contents.find("Zephyr Shell") != std::string::npos);
                 break;
             }
         }

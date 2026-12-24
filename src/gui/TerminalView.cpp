@@ -1,4 +1,5 @@
 #include "TerminalView.hpp"
+#include "ZshIntegration.hpp"
 
 #include "AppContext.hpp"
 #include "UiTheme.hpp"
@@ -15,6 +16,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QStyleHints>
 #include <QUrl>
@@ -146,7 +148,7 @@ void TerminalView::applySettings() {
     const auto chrome = UiTheme::colors();
     match_color_ = QColor(chrome.warning.red(), chrome.warning.green(), chrome.warning.blue(), 90);
     current_match_color_ = QColor(chrome.accent.red(), chrome.accent.green(), chrome.accent.blue(), 170);
-    window_alpha_ = s.window_opacity * 255 / 100;
+    window_alpha_ = UiTheme::effectiveOpacity() * 255 / 100;
     paint_background_ = !s.glow_border;
 
     bg_image_ = QPixmap();
@@ -164,7 +166,11 @@ void TerminalView::applySettings() {
     repaint_timer_.setInterval(std::max(1, 1000 / std::max(1, s.max_fps)));
     bridge_->screen().set_scrollback_limit(static_cast<std::size_t>(s.scrollback_lines));
 
-    base_font_ = QFont(QString::fromStdString(s.font_family));
+    // The stock "monospace" default upgrades to an installed Nerd Font so
+    // the zsh prompt's powerline glyphs and icons render.
+    QString family = QString::fromStdString(s.font_family);
+    if (family == QLatin1String("monospace") && zsh::haveNerdFont()) family = zsh::nerdFontFamily();
+    base_font_ = QFont(family);
     base_font_.setStyleHint(QFont::Monospace, QFont::PreferMatch);
     base_font_.setFixedPitch(true);
     base_font_.setKerning(false);
@@ -246,6 +252,120 @@ QRectF TerminalView::cursorRect() const {
     return QRectF(padding_ + sb.cursor_col() * cell_w_, padding_ + sb.cursor_row() * cell_h_, cell_w_, cell_h_);
 }
 
+namespace {
+
+// Kitty-style "sprite" rendering: block elements, box drawing and powerline
+// glyphs are painted geometrically so they tile edge to edge with no font
+// seams (pixel art made of ▀▄ halves, prompt separators, TUI borders).
+// Returns false for anything that should go through the font.
+bool drawCellGraphic(QPainter& p, char32_t cp, qreal fx, qreal fy, qreal fw, qreal fh, const QColor& color) {
+    const bool block = cp >= 0x2580 && cp <= 0x259F;
+    const bool box = (cp >= 0x2500 && cp <= 0x253C) || (cp >= 0x256D && cp <= 0x2570);
+    const bool powerline = cp >= 0xE0B0 && cp <= 0xE0B6;
+    if (!block && !box && !powerline) return false;
+
+    // Snap to whole device pixels so neighbouring cells share edges exactly.
+    const qreal x0 = std::floor(fx), x1 = std::floor(fx + fw), y0 = std::floor(fy), y1 = std::floor(fy + fh);
+    const qreal w = x1 - x0, h = y1 - y0;
+    auto fill = [&](qreal ax, qreal ay, qreal bx, qreal by) {
+        p.fillRect(QRectF(x0 + std::round(ax * w), y0 + std::round(ay * h),
+                          std::round(bx * w) - std::round(ax * w), std::round(by * h) - std::round(ay * h)), color);
+    };
+
+    if (block) {
+        if (cp == 0x2580) { fill(0, 0, 1, 0.5); return true; }                       // ▀
+        if (cp >= 0x2581 && cp <= 0x2588) { fill(0, 1 - (cp - 0x2580) / 8.0, 1, 1); return true; } // ▁..█
+        if (cp >= 0x2589 && cp <= 0x258F) { fill(0, 0, (0x2590 - cp) / 8.0, 1); return true; }  // ▉..▏
+        if (cp == 0x2590) { fill(0.5, 0, 1, 1); return true; }                       // ▐
+        if (cp >= 0x2591 && cp <= 0x2593) {                                          // ░▒▓
+            QColor c = color;
+            c.setAlphaF(color.alphaF() * (cp - 0x2590) * 0.25);
+            p.fillRect(QRectF(x0, y0, w, h), c);
+            return true;
+        }
+        if (cp == 0x2594) { fill(0, 0, 1, 0.125); return true; }                     // ▔
+        if (cp == 0x2595) { fill(0.875, 0, 1, 1); return true; }                     // ▕
+        // Quadrants ▖▗▘▙▚▛▜▝▞▟: bits = UL, UR, LL, LR
+        static const uint8_t quads[] = {0b0010, 0b0001, 0b1000, 0b1011, 0b1001, 0b1110,
+                                        0b1101, 0b0100, 0b0110, 0b0111};
+        const uint8_t q = quads[cp - 0x2596];
+        if (q & 0b1000) fill(0, 0, 0.5, 0.5);
+        if (q & 0b0100) fill(0.5, 0, 1, 0.5);
+        if (q & 0b0010) fill(0, 0.5, 0.5, 1);
+        if (q & 0b0001) fill(0.5, 0.5, 1, 1);
+        return true;
+    }
+
+    if (powerline) {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        QPainterPath path;
+        switch (cp) {
+            case 0xE0B0: path.moveTo(x0, y0); path.lineTo(x1, y0 + h / 2); path.lineTo(x0, y1); break; // 
+            case 0xE0B2: path.moveTo(x1, y0); path.lineTo(x0, y0 + h / 2); path.lineTo(x1, y1); break; // 
+            case 0xE0B4: path.moveTo(x0, y0); path.arcTo(QRectF(x0 - w, y0, 2 * w, h), 90, -180); break; // 
+            case 0xE0B6: path.moveTo(x1, y0); path.arcTo(QRectF(x0, y0, 2 * w, h), 90, 180); break;      // 
+            case 0xE0B1: case 0xE0B3: {                                                                  //  
+                const bool right = cp == 0xE0B1;
+                p.setPen(QPen(color, std::max<qreal>(1.0, w / 8)));
+                p.setBrush(Qt::NoBrush);
+                const QPointF tip(right ? x1 - 0.5 : x0 + 0.5, y0 + h / 2);
+                p.drawLine(QPointF(right ? x0 : x1, y0), tip);
+                p.drawLine(tip, QPointF(right ? x0 : x1, y1));
+                p.restore();
+                return true;
+            }
+            default: p.restore(); return false; // E0B5: let the font draw it
+        }
+        path.closeSubpath();
+        p.fillPath(path, color);
+        p.restore();
+        return true;
+    }
+
+    // Light box drawing: lines from the centre to the edges.
+    const qreal t = std::max<qreal>(1.0, std::round(w / 8));
+    const qreal cx = x0 + std::floor((w - t) / 2), cy = y0 + std::floor((h - t) / 2);
+    auto left = [&] { p.fillRect(QRectF(x0, cy, cx - x0 + t, t), color); };
+    auto right = [&] { p.fillRect(QRectF(cx, cy, x1 - cx, t), color); };
+    auto up = [&] { p.fillRect(QRectF(cx, y0, t, cy - y0 + t), color); };
+    auto down = [&] { p.fillRect(QRectF(cx, cy, t, y1 - cy), color); };
+    switch (cp) {
+        case 0x2500: left(); right(); return true;             // ─
+        case 0x2502: up(); down(); return true;                // │
+        case 0x250C: right(); down(); return true;             // ┌
+        case 0x2510: left(); down(); return true;              // ┐
+        case 0x2514: right(); up(); return true;               // └
+        case 0x2518: left(); up(); return true;                // ┘
+        case 0x251C: up(); down(); right(); return true;       // ├
+        case 0x2524: up(); down(); left(); return true;        // ┤
+        case 0x252C: left(); right(); down(); return true;     // ┬
+        case 0x2534: left(); right(); up(); return true;       // ┴
+        case 0x253C: left(); right(); up(); down(); return true; // ┼
+        case 0x256D: case 0x256E: case 0x256F: case 0x2570: {  // ╭ ╮ ╯ ╰
+            p.save();
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(color, t, Qt::SolidLine, Qt::FlatCap));
+            p.setBrush(Qt::NoBrush);
+            const qreal mx = cx + t / 2, my = cy + t / 2;
+            const qreal r = std::min(w, h) / 2;
+            const bool to_right = cp == 0x256D || cp == 0x2570, to_down = cp == 0x256D || cp == 0x256E;
+            const qreal ex = to_right ? x1 : x0, ey = to_down ? y1 : y0;
+            const qreal sx = to_right ? 1 : -1, sy = to_down ? 1 : -1;
+            QPainterPath path(QPointF(mx, ey));
+            path.lineTo(mx, my + sy * r);
+            path.quadTo(QPointF(mx, my), QPointF(mx + sx * r, my));
+            path.lineTo(ex, my);
+            p.drawPath(path);
+            p.restore();
+            return true;
+        }
+        default: return false;
+    }
+}
+
+} // namespace
+
 void TerminalView::paintEvent(QPaintEvent* e) {
     QPainter p(this);
     const auto& sb = bridge_->screen();
@@ -326,6 +446,10 @@ void TerminalView::paintEvent(QPaintEvent* e) {
             if (cell.attrs.dim) cfg.setAlphaF(cfg.alphaF() * 0.6);
             const int style = (cell.attrs.bold ? 1 : 0) | (cell.attrs.italic ? 2 : 0) |
                               (cell.attrs.underline ? 4 : 0) | (cell.attrs.strikethrough ? 8 : 0);
+            if (cp >= 0x2500 && (cp <= 0x259F || (cp >= 0xE0B0 && cp <= 0xE0B6))) {
+                flush();
+                if (drawCellGraphic(p, cp, c * cell_w_, y, cell_w_, cell_h_, cfg)) continue;
+            }
             const QString glyph = QString::fromUcs4(&cp, 1);
             if (cell.width == 2 || needs_exact_cell(cp)) {
                 flush();
@@ -502,10 +626,19 @@ void TerminalView::paste() { pasteText(QApplication::clipboard()->text(QClipboar
 
 void TerminalView::pasteText(const QString& text) {
     if (text.isEmpty()) return;
-    const std::string utf8 = text.toStdString();
+    QString clean_text = text;
+    // Outside full-screen apps (vim, nano, less…), trim trailing newlines so
+    // copying a line doesn't insert a blank line or execute it immediately.
+    if (!bridge_->screen().in_alt_screen()) {
+        while (clean_text.endsWith(QLatin1Char('\n')) || clean_text.endsWith(QLatin1Char('\r'))) {
+            clean_text.chop(1);
+        }
+    }
+    if (clean_text.isEmpty()) return;
+    const std::string utf8 = clean_text.toStdString();
     const bool bracketed = bridge_->screen().modes().bracketed_paste;
     if (!bracketed && warn_multiline_paste_ && vt::is_multiline_paste(utf8)) {
-        QStringList lines = text.split('\n');
+        QStringList lines = clean_text.split('\n');
         QString preview = QStringList(lines.mid(0, 6)).join('\n');
         if (lines.size() > 6) preview += QStringLiteral("\n…");
         QMessageBox box(QMessageBox::Warning, tr("Paste multiple lines?"),
@@ -544,6 +677,20 @@ void TerminalView::selectAll() {
 void TerminalView::clearScrollback() {
     bridge_->screen().clear_scrollback();
     sel_.active = false;
+    recomputeSearch();
+    update();
+    emit viewChanged();
+}
+
+void TerminalView::resetTerminal() {
+    sel_.active = false;
+    selecting_ = false;
+    matches_.clear();
+    current_match_ = -1;
+    bridge_->resetTerminal();
+    bridge_->screen().set_scrollback_limit(
+        static_cast<std::size_t>(AppContext::instance().settings().scrollback_lines));
+    updateGridSize();
     recomputeSearch();
     update();
     emit viewChanged();

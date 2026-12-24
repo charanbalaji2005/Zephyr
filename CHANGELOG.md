@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased — kitty + zsh redesign
+
+### Changed
+- The window is now kitty-style: no header bar and no sidebar, just the terminal. A slim
+  powerline tab bar is drawn at the bottom and appears only when two or more tabs are open
+  (Settings > Appearance can keep it always visible). Tab switches are instant (no fade).
+- New default theme **Zephyr Mocha**, 120 fps repaint cap (144/240 selectable), 8 px padding.
+  Existing configs are moved to the new look once (`ui_version = 2`); fonts, shell and other
+  personal choices are kept.
+- Block elements (`▀▄█▌▐░▒▓`, quadrants), light/rounded box drawing and powerline arrows are
+  painted geometrically, like kitty, so pixel art and prompts tile with no font seams.
+- If the font is the stock `monospace` and a Nerd Font is installed, the Nerd Font is used.
+
+### Added
+- **zsh look**: zsh panes start with a generated `ZDOTDIR` (`~/.config/zephyr/zsh/`) that
+  sources your own `~/.zshenv`, `~/.zprofile` and `~/.zshrc` first, then adds a two-line
+  powerline prompt (user, directory, git branch/changes, exit status, command duration, clock),
+  a completion menu, history prefix search, zsh-autosuggestions / zsh-syntax-highlighting
+  when installed, and OSC 7/OSC 2 shell integration. `ZEPHYR_KEEP_PROMPT=1` keeps your prompt.
+- **`zephyr-critter`**: a tiny procedural pixel-creature engine. 999 original, deterministic
+  creatures (`critter -n 25`), rare shinies, truecolor half-block rendering, and a
+  fastfetch-style info panel read straight from `/proc`. Greets new zsh sessions (~5 ms).
+- **Reset features**: Reset Terminal (Ctrl+Shift+Delete: screen, scrollback, modes, parser),
+  Reset All Settings, Reset Keybindings, Clear Saved Session and Reset Everything, from the
+  command palette, the right-click menu and the new Settings > Reset page.
+- Kitty-compatible extra shortcuts: Ctrl+Shift+Right/Left (next/previous tab),
+  Ctrl+Shift+Enter (split).
+- Developer hook: `ZEPHYR_SCREENSHOT=out.png` saves the window after startup and quits.
+
+### Removed
+- The header bar with icon buttons, and the sidebar (profiles, files, history, packages,
+  system info, assistant). Profiles, SSH hosts, themes and actions are all still in the
+  command palette (Ctrl+Shift+P) and Settings (Ctrl+,).
+
 ## 2.6.0 — Qt 6 graphical terminal and Linux packaging
 
 ### Added

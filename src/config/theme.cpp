@@ -52,6 +52,10 @@ std::string to_hex_color(const Rgb& c) {
 
 const std::vector<Theme>& builtin_themes() {
     static const std::vector<Theme> themes = {
+        // Default look: a soft mocha dark palette in the kitty/zsh style.
+        make("zephyr-mocha", "Zephyr Mocha", true, "#1e1e2e", "#cdd6f4", "#f5e0dc", "#45475a",
+             {"#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
+              "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8"}),
         make("zephyr-dark", "Zephyr Dark", true, "#0f1218", "#dce3ee", "#8b7cf6", "#3a3566",
              {"#1b2029", "#f0717d", "#7fd49a", "#ebc46f", "#6fa8f5", "#b98cf2", "#5fd1d9", "#c5cdd9",
               "#4c5566", "#ff8a94", "#9be3b1", "#f5d68f", "#91bdfa", "#cda8f7", "#85e0e6", "#f2f5fa"}),

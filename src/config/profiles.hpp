@@ -72,7 +72,7 @@ public:
     const Profile* find(const std::string& name) const;
     const SshProfile* find_ssh(const std::string& name) const;
 
-    // Profile running $SHELL (or /bin/bash if unset/invalid).
+    // Profile running zephyr-shell if available, else $SHELL (or /bin/bash).
     static Profile default_profile();
 
     const std::string& path() const { return path_; }

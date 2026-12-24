@@ -485,4 +485,18 @@ void AnsiParser::dispatch_sgr(const std::vector<long>& params) {
     }
 }
 
+void AnsiParser::reset() {
+    state_ = State::Ground;
+    reset_csi();
+    reset_osc();
+    reset_apc();
+    reset_dcs();
+    responses_.clear();
+    current_attrs_ = Attributes{};
+    window_title_.clear();
+    kitty_keyboard_flags_ = 0;
+    utf8_codepoint_ = 0;
+    utf8_remaining_ = 0;
+}
+
 } // namespace zephyr::vt

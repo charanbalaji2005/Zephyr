@@ -1,4 +1,5 @@
 #include "PtyBridge.hpp"
+#include "ZshIntegration.hpp"
 
 #include <QDir>
 #include <QFileInfo>
@@ -45,9 +46,11 @@ PtyBridge::~PtyBridge() {
 
 bool PtyBridge::start(const LaunchSpec& spec) {
     spec_ = spec;
+    LaunchSpec run = spec;
+    zsh::apply(run); // Zephyr zsh look: ZDOTDIR + critter, when enabled
 
     pty::SpawnOptions opts;
-    opts.program = spec.program.toStdString();
+    opts.program = run.program.toStdString();
     for (const auto& a : spec.args) opts.args.push_back(a.toStdString());
     opts.rows = screen_.rows();
     opts.cols = screen_.cols();
@@ -64,8 +67,12 @@ bool PtyBridge::start(const LaunchSpec& spec) {
     env.insert(QStringLiteral("COLORTERM"), QStringLiteral("truecolor"));
     env.insert(QStringLiteral("TERM_PROGRAM"), QStringLiteral("Zephyr"));
     env.insert(QStringLiteral("TERM_PROGRAM_VERSION"), QStringLiteral(ZEPHYR_VERSION));
+    env.insert(QStringLiteral("ZEPHYR_TERMINAL_VERSION"), QStringLiteral(ZEPHYR_VERSION));
     env.insert(QStringLiteral("PWD"), cwd);
-    for (const auto& kv : spec.extra_env) {
+    if (!run.is_ssh && !run.program.isEmpty()) {
+        env.insert(QStringLiteral("SHELL"), run.program);
+    }
+    for (const auto& kv : run.extra_env) {
         const int eq = kv.indexOf('=');
         if (eq > 0) env.insert(kv.left(eq), kv.mid(eq + 1));
     }
@@ -82,6 +89,17 @@ bool PtyBridge::start(const LaunchSpec& spec) {
     connect(notifier_.get(), &QSocketNotifier::activated, this, &PtyBridge::onReadable);
     running_ = true;
     return true;
+}
+
+void PtyBridge::resetTerminal() {
+    const int rows = screen_.rows(), cols = screen_.cols();
+    const std::size_t limit = screen_.scrollback_limit();
+    screen_ = vt::ScreenBuffer(rows, cols, limit);
+    parser_.reset();
+    title_.clear();
+    emit titleChanged(title_);
+    emit outputReceived();
+    if (running_) pty_.write(std::string("\x0c")); // Ctrl+L: shells redraw the prompt
 }
 
 void PtyBridge::onReadable() {

@@ -10,6 +10,7 @@
 #include <termios.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -20,6 +21,7 @@
 #include <sstream>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace zephyr::shell {
@@ -179,6 +181,45 @@ int Shell::run_command(const std::string& command, std::ostream& err) {
     return status < 0 ? 1 : status;
 }
 
+bool run_critter_greeting() {
+    std::string bin;
+    if (const char* env_bin = std::getenv("ZEPHYR_CRITTER"); env_bin && *env_bin && access(env_bin, X_OK) == 0) {
+        bin = env_bin;
+    } else if (const char* home = std::getenv("HOME"); home && *home) {
+        std::string local = std::string(home) + "/.local/bin/zephyr-critter";
+        if (access(local.c_str(), X_OK) == 0) bin = local;
+    }
+    if (bin.empty()) {
+        for (const char* fixed : {"/usr/local/bin/zephyr-critter", "/usr/bin/zephyr-critter"}) {
+            if (access(fixed, X_OK) == 0) { bin = fixed; break; }
+        }
+    }
+    if (bin.empty()) {
+        if (const char* path_env = std::getenv("PATH"); path_env && *path_env) {
+            std::istringstream ss(path_env);
+            std::string dir;
+            while (std::getline(ss, dir, ':')) {
+                if (dir.empty()) continue;
+                std::string cand = dir + "/zephyr-critter";
+                if (access(cand.c_str(), X_OK) == 0) { bin = cand; break; }
+            }
+        }
+    }
+    if (bin.empty()) return false;
+
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        setenv("SHELL", "zephyr", 1);
+        char* argv[] = {const_cast<char*>(bin.c_str()), nullptr};
+        execv(bin.c_str(), argv);
+        _exit(127);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 int Shell::run_interactive(std::istream& in, std::ostream& out, std::ostream& err) {
     bool is_real_interactive = (&in == &std::cin && LineEditor::is_terminal_interactive());
 
@@ -190,8 +231,14 @@ int Shell::run_interactive(std::istream& in, std::ostream& out, std::ostream& er
 
     if (is_real_interactive) {
         out << "\033[2J\033[H"; // Clear screen & home cursor so no previous shell prompt is visible
-        render_reference_layout_header(out);
+        out.flush();
+        if (!run_critter_greeting()) {
+            render_reference_layout_header(out);
+        }
     }
+
+    int last_exit = 0;
+    long long last_duration_sec = 0;
 
     while (true) {
         std::string line;
@@ -199,11 +246,11 @@ int Shell::run_interactive(std::istream& in, std::ostream& out, std::ostream& er
         getcwd(cwd, sizeof(cwd));
 
         if (is_real_interactive) {
-            std::string date_badge = LineEditor::build_date_badge(cwd);
+            std::string date_badge = LineEditor::build_date_badge(cwd, last_exit, last_duration_sec);
             out << date_badge << "\n";
             out.flush();
 
-            std::string powerline_p = LineEditor::build_powerline_prompt(cwd);
+            std::string powerline_p = LineEditor::build_powerline_prompt(cwd, last_exit);
             line = LineEditor::read_line(in, out, powerline_p, executor_.history());
             if (line == "exit" && executor_.history().empty()) {
                 return 0;
@@ -272,9 +319,15 @@ int Shell::run_interactive(std::istream& in, std::ostream& out, std::ostream& er
         }
 
         std::string error;
+        auto t0 = std::chrono::steady_clock::now();
         int status = executor_.run_line(line, &error);
-        if (!error.empty()) err << "zephyr-shell: " << error << "\n";
-        else if (status >= 0 && !trimmed.empty()) executor_.push_history(line);
+        auto t1 = std::chrono::steady_clock::now();
+        last_duration_sec = std::chrono::duration_cast<std::chrono::seconds>(t1 - t0).count();
+        last_exit = (status < 0) ? 1 : status;
+        if (!error.empty()) {
+            err << "zephyr-shell: " << error << "\n";
+            if (last_exit == 0) last_exit = 1;
+        } else if (status >= 0 && !trimmed.empty()) executor_.push_history(line);
 
         if (executor_.exit_requested()) return executor_.exit_code();
 

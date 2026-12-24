@@ -43,6 +43,7 @@ public:
     void insertText(const QString& text);
     void selectAll();
     void clearScrollback();
+    void resetTerminal(); // full reset: screen, scrollback, modes, selection, search
 
     // Font zoom (per view, relative to the configured size)
     void zoomIn();

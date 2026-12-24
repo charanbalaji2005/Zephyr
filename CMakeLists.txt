@@ -80,6 +80,7 @@ add_library(zephyr-config-lib STATIC
     src/config/keybindings.cpp
     src/config/paths.cpp
     src/config/theme.cpp
+    src/config/dotfile_theme.cpp
     src/config/profiles.cpp
     src/config/session_state.cpp
 )
@@ -150,6 +151,10 @@ target_link_libraries(zephyr PRIVATE zephyr-shell-lib)
 add_executable(zephyr-shell src/app/shell_main.cpp)
 target_link_libraries(zephyr-shell PRIVATE zephyr-shell-lib)
 
+# zephyr-critter: tiny procedural pixel-creature engine (zsh greeting)
+add_executable(zephyr-critter src/app/critter_main.cpp)
+target_compile_options(zephyr-critter PRIVATE -O2)
+
 # zephyr_demo: headless PTY + ANSI integration demo (not installed)
 add_executable(zephyr_demo src/app/demo_main.cpp)
 target_link_libraries(zephyr_demo PRIVATE zephyr-core)
@@ -179,12 +184,12 @@ if(ZEPHYR_HAVE_GUI)
         src/gui/CommandPalette.cpp
         src/gui/IconButton.cpp
         src/gui/Icons.cpp
+        src/gui/KittyTabBar.cpp
+        src/gui/ZshIntegration.cpp
         src/gui/MainWindow.cpp
         src/gui/Motion.cpp
         src/gui/PtyBridge.cpp
         src/gui/SettingsDialog.cpp
-        src/gui/Sidebar.cpp
-        src/gui/SidebarPanels.cpp
         src/gui/TabPage.cpp
         src/gui/TerminalPane.cpp
         src/gui/TerminalView.cpp
@@ -246,7 +251,7 @@ endif()
 
 # ---- Installation (shared by every Linux package) -----------------------------------
 
-install(TARGETS zephyr zephyr-shell RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS zephyr zephyr-shell zephyr-critter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(ZEPHYR_HAVE_GUI)
     install(TARGETS zephyr-terminal RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES packaging/desktop/org.zephyr_terminal.ZephyrTerminal.desktop

@@ -3,6 +3,8 @@
 #include "../core/config.hpp"
 
 #include <cstdlib>
+#include <sstream>
+#include <unistd.h>
 
 namespace zephyr::config {
 
@@ -24,6 +26,30 @@ std::string one_line(const std::string& s) {
     std::string out;
     for (char c : s) out.push_back(c == '\n' || c == '\r' ? ' ' : c);
     return out;
+}
+
+std::string find_executable(const char* name, std::initializer_list<const char*> fixed_paths) {
+    for (const char* fixed : fixed_paths) {
+        if (access(fixed, X_OK) == 0) return fixed;
+    }
+    if (const char* path_env = std::getenv("PATH"); path_env && *path_env) {
+        std::istringstream ss(path_env);
+        std::string dir;
+        while (std::getline(ss, dir, ':')) {
+            if (dir.empty()) continue;
+            std::string candidate = dir + "/" + name;
+            if (access(candidate.c_str(), X_OK) == 0) return candidate;
+        }
+    }
+    return {};
+}
+
+std::string find_zephyr_shell() {
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        std::string local = std::string(home) + "/.local/bin/zephyr-shell";
+        if (access(local.c_str(), X_OK) == 0) return local;
+    }
+    return find_executable("zephyr-shell", {"/usr/local/bin/zephyr-shell", "/usr/bin/zephyr-shell"});
 }
 
 } // namespace
@@ -123,6 +149,11 @@ ProfileStore::ProfileStore(std::string path) : path_(std::move(path)) {
 Profile ProfileStore::default_profile() {
     Profile p;
     p.name = "Default";
+    std::string zshell = find_zephyr_shell();
+    if (!zshell.empty()) {
+        p.program = std::move(zshell);
+        return p;
+    }
     const char* shell = std::getenv("SHELL");
     p.program = (shell && shell[0] == '/') ? shell : "/bin/bash";
     return p;

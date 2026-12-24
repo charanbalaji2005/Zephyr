@@ -45,6 +45,7 @@ private:
     QWidget* buildLinux();
     QWidget* buildNix();
     QWidget* buildPerformance();
+    QWidget* buildReset();
 
     void saveProfiles();
 

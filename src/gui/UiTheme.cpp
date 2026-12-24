@@ -13,10 +13,19 @@ namespace zephyr::gui {
 namespace {
 
 bool g_system_dark = true;
+config::DotfileTheme g_dotfile_theme;
+bool g_dotfile_loaded = false;
 
 QColor mix(const QColor& a, const QColor& b, qreal t) {
     return QColor::fromRgbF(a.redF() * (1 - t) + b.redF() * t, a.greenF() * (1 - t) + b.greenF() * t,
                             a.blueF() * (1 - t) + b.blueF() * t, a.alphaF() * (1 - t) + b.alphaF() * t);
+}
+
+void ensureDotfileLoaded() {
+    if (!g_dotfile_loaded) {
+        g_dotfile_theme = config::load_dotfile_theme();
+        g_dotfile_loaded = true;
+    }
 }
 
 } // namespace
@@ -32,10 +41,49 @@ void UiTheme::captureSystemPalette() {
     g_system_dark = QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
 }
 
+void UiTheme::reloadDotfileTheme() {
+    g_dotfile_theme = config::load_dotfile_theme();
+    g_dotfile_loaded = true;
+}
+
+const config::DotfileTheme& UiTheme::dotfileTheme() {
+    ensureDotfileLoaded();
+    return g_dotfile_theme;
+}
+
+int UiTheme::effectiveOpacity() {
+    const auto& s = AppContext::instance().settings();
+    if (s.adaptive_opacity) {
+        ensureDotfileLoaded();
+        if (g_dotfile_theme.opacity.has_value()) return *g_dotfile_theme.opacity;
+    }
+    return s.window_opacity;
+}
+
+QColor UiTheme::effectiveAccent() {
+    const auto& s = AppContext::instance().settings();
+    if (s.theme_name == "dotfiles") {
+        ensureDotfileLoaded();
+        if (g_dotfile_theme.found && g_dotfile_theme.accent.has_value()) {
+            return toQColor(*g_dotfile_theme.accent);
+        }
+    }
+    auto accent = config::parse_hex_color(s.accent_color);
+    return accent ? toQColor(*accent) : QColor("#8b7cf6");
+}
+
 bool UiTheme::isDark() {
-    const auto& mode = AppContext::instance().settings().ui_mode;
-    if (mode == "light") return false;
-    if (mode == "system") return g_system_dark;
+    const auto& s = AppContext::instance().settings();
+    if (s.ui_mode == "light") return false;
+    if (s.ui_mode == "system") {
+        if (s.theme_name == "dotfiles") {
+            ensureDotfileLoaded();
+            if (g_dotfile_theme.found && g_dotfile_theme.dark.has_value()) {
+                return *g_dotfile_theme.dark;
+            }
+        }
+        return g_system_dark;
+    }
     return true;
 }
 
@@ -43,9 +91,25 @@ ChromeColors UiTheme::colors() {
     ChromeColors c;
     c.dark = isDark();
     const auto& s = AppContext::instance().settings();
-    auto accent = config::parse_hex_color(s.accent_color);
-    c.accent = accent ? toQColor(*accent) : QColor("#8b7cf6");
+    c.accent = effectiveAccent();
     c.accentText = c.accent.lightness() > 160 ? QColor("#11131a") : QColor("#ffffff");
+    const bool use_dotfile = s.theme_name == "dotfiles" && dotfileTheme().found;
+    if (use_dotfile) {
+        const auto& dt = dotfileTheme();
+        const QColor bg = toQColor(dt.theme.background);
+        const QColor fg = toQColor(dt.theme.foreground);
+        c.window = bg;
+        c.surface = dt.surface ? toQColor(*dt.surface) : (c.dark ? bg.lighter(125) : bg.darker(104));
+        c.surfaceAlt = dt.surface_alt ? toQColor(*dt.surface_alt) : (c.dark ? bg.lighter(145) : bg.darker(108));
+        c.hover = c.dark ? QColor(255, 255, 255, 18) : QColor(0, 0, 0, 14);
+        c.border = dt.border ? toQColor(*dt.border) : (c.dark ? QColor(255, 255, 255, 26) : QColor(0, 0, 0, 26));
+        c.text = fg;
+        c.muted = dt.muted ? toQColor(*dt.muted) : mix(fg, bg, 0.45);
+        c.danger = toQColor(dt.theme.ansi[1]);
+        c.success = toQColor(dt.theme.ansi[2]);
+        c.warning = toQColor(dt.theme.ansi[3]);
+        return c;
+    }
     if (c.dark) {
         c.window = QColor("#0b0d12");
         c.surface = QColor("#11141b");
@@ -73,7 +137,12 @@ ChromeColors UiTheme::colors() {
 }
 
 const config::Theme& UiTheme::terminalTheme() {
-    return config::theme_or_default(AppContext::instance().settings().theme_name, isDark());
+    const auto& id = AppContext::instance().settings().theme_name;
+    if (id == "dotfiles") {
+        ensureDotfileLoaded();
+        if (g_dotfile_theme.found) return g_dotfile_theme.theme;
+    }
+    return config::theme_or_default(id, isDark());
 }
 
 QString UiTheme::css(const QColor& c) {
@@ -90,15 +159,12 @@ QString UiTheme::styleSheet() {
 * { outline: none; }
 QWidget { color: %TEXT%; font-size: 10pt; }
 QMainWindow, QDialog { background: %WINDOW%; }
-QMainWindow[zephyrGlow="true"] { background: transparent; }
+QMainWindow[zephyrGlow="true"], QMainWindow[zephyrTranslucent="true"] { background: transparent; }
 #WindowFrame, #Central { background: transparent; }
 QToolTip { background: %SURFACE_ALT%; color: %TEXT%; border: 1px solid %BORDER%;
            border-radius: 6px; padding: 5px 8px; }
 
 #Header { background: %SURFACE%; border-bottom: 1px solid %BORDER%; }
-#Sidebar { background: %SURFACE%; border-right: 1px solid %BORDER%; }
-#SidebarRail { background: %SURFACE%; border-right: 1px solid %BORDER%; }
-#SidebarTitle { font-weight: 600; font-size: 9pt; color: %MUTED%; letter-spacing: 1px; }
 #Muted { color: %MUTED%; }
 #Card { background: %SURFACE_ALT%; border: 1px solid %BORDER%; border-radius: 10px; }
 #Heading { font-size: 13pt; font-weight: 600; }

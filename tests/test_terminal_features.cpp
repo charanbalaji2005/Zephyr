@@ -6,6 +6,7 @@
 // session layout serialization and the extended settings.
 
 #include "mini_test.hpp"
+#include "../src/config/dotfile_theme.hpp"
 #include "../src/config/paths.hpp"
 #include "../src/config/profiles.hpp"
 #include "../src/config/session_state.hpp"
@@ -443,10 +444,52 @@ MTEST(extended_settings_round_trip_and_sanitize) {
     bad.sanitize();
     ASSERT_EQ(bad.window_opacity, 30);
     ASSERT_EQ(bad.font_size, 72);
-    ASSERT_EQ(bad.max_fps, 60);
+    ASSERT_EQ(bad.max_fps, 120);
     ASSERT_EQ(bad.cursor_style, std::string("block"));
-    ASSERT_EQ(bad.accent_color, std::string("#8b7cf6"));
+    ASSERT_EQ(bad.accent_color, std::string("#cba6f7"));
     ASSERT_EQ(bad.ui_mode, std::string("dark"));
+}
+
+MTEST(kitty_redesign_migration_and_new_fields) {
+    std::string path = tmp_path("settings-migrate");
+    {
+        // A pre-redesign config: no ui_version key, old look.
+        std::FILE* f = std::fopen(path.c_str(), "w");
+        ASSERT_TRUE(f != nullptr);
+        std::fputs("theme_name = \"neon-night\"\ntab_bar_visible = true\nglow_border = true\n"
+                   "max_fps = 60\nfont_size = 15\n", f);
+        std::fclose(f);
+    }
+    {
+        config::TerminalConfig cfg(path);
+        ASSERT_TRUE(cfg.load());
+        auto s = cfg.get();
+        ASSERT_EQ(s.theme_name, std::string("zephyr-mocha"));
+        ASSERT_FALSE(s.tab_bar_visible);
+        ASSERT_FALSE(s.glow_border);
+        ASSERT_EQ(s.max_fps, 120);
+        ASSERT_EQ(s.font_size, 15); // personal choices survive
+        ASSERT_EQ(s.ui_version, 2);
+        s.theme_name = "gruvbox-dark";
+        s.zsh_integration = false;
+        s.startup_critter = false;
+        cfg.set(s);
+        ASSERT_TRUE(cfg.save());
+    }
+    {
+        // Migrates only once: later choices are kept.
+        config::TerminalConfig cfg(path);
+        ASSERT_TRUE(cfg.load());
+        auto s = cfg.get();
+        ASSERT_EQ(s.theme_name, std::string("gruvbox-dark"));
+        ASSERT_FALSE(s.zsh_integration);
+        ASSERT_FALSE(s.startup_critter);
+    }
+    std::remove(path.c_str());
+    config::TerminalSettings d = config::default_settings();
+    ASSERT_EQ(d.theme_name, std::string("zephyr-mocha"));
+    ASSERT_TRUE(d.zsh_integration);
+    ASSERT_TRUE(d.startup_critter);
 }
 
 MTEST(config_dir_honours_override_and_xdg) {
@@ -511,6 +554,14 @@ MTEST(paste_strips_escape_injection_and_brackets) {
     ASSERT_FALSE(vt::is_multiline_paste("single"));
 }
 
+MTEST(text_range_joins_soft_wrapped_lines_and_keeps_hard_newlines) {
+    vt::ScreenBuffer sb(5, 6, 100);
+    vt::AnsiParser parser(sb);
+    // "abcdefgh" wraps across row 0 ("abcdef") and row 1 ("gh"), followed by a hard newline and "xy".
+    parser.feed("abcdefgh\r\nxy");
+    ASSERT_EQ(sb.text_range(0, 0, 2, 5), std::string("abcdefgh\nxy"));
+}
+
 // ---- Shell history parsing, quoting, package managers -----------------------
 
 MTEST(history_parsers_handle_each_shell_format) {
@@ -570,6 +621,77 @@ MTEST(package_manager_detection_and_validation) {
 }
 
 // ---- Window style / Neon Night preset ----------------------------------------
+
+MTEST(dotfile_theme_parses_aether_pywal_kitty_and_ghostty) {
+    {
+        config::DotfileTheme dt;
+        const std::string json = R"({
+            "background": "#121316", "foreground": "#e8e0d9", "accent": "#d6a685",
+            "accent2": "#8591d6", "surface": "#1f1f22", "surface2": "#2a2a2b",
+            "border": "#414041", "muted": "#7d7a78", "mode": "dark",
+            "color0": "#27282a", "color1": "#d29189", "color4": "#d6a685"
+        })";
+        ASSERT_TRUE(config::parse_aether_palette_json(json, dt));
+        ASSERT_TRUE(dt.found);
+        ASSERT_EQ(dt.source, std::string("aether"));
+        ASSERT_EQ(config::to_hex_color(dt.theme.background), std::string("#121316"));
+        ASSERT_EQ(config::to_hex_color(*dt.accent), std::string("#d6a685"));
+        ASSERT_EQ(config::to_hex_color(*dt.accent2), std::string("#8591d6"));
+        ASSERT_TRUE(dt.dark.value_or(false));
+    }
+    {
+        config::DotfileTheme dt;
+        const std::string json = R"({
+            "alpha": "85",
+            "special": {"background": "#0a0c12", "foreground": "#edeff7", "cursor": "#7c9cff"},
+            "colors": {"color0": "#1b1e29", "color4": "#7c9cff", "color5": "#b48cff"}
+        })";
+        ASSERT_TRUE(config::parse_pywal_colors_json(json, dt));
+        ASSERT_EQ(dt.source, std::string("pywal"));
+        ASSERT_EQ(dt.opacity.value_or(-1), 85);
+        ASSERT_EQ(config::to_hex_color(dt.theme.background), std::string("#0a0c12"));
+        ASSERT_EQ(config::to_hex_color(dt.theme.ansi[4]), std::string("#7c9cff"));
+    }
+    {
+        config::DotfileTheme dt;
+        const std::string kitty = "background #101114\nforeground #e0e4ec\nbackground_opacity 0.72\ncolor1 #f87171\n";
+        ASSERT_TRUE(config::parse_kitty_conf(kitty, dt));
+        ASSERT_EQ(dt.source, std::string("kitty"));
+        ASSERT_EQ(dt.opacity.value_or(-1), 72);
+        ASSERT_EQ(config::to_hex_color(dt.theme.ansi[1]), std::string("#f87171"));
+    }
+    {
+        config::DotfileTheme dt;
+        const std::string ghostty = "background = #0a0c12\nforeground = #edeff7\nbackground-opacity = 0.9\npalette = 2=#4ade80\n";
+        ASSERT_TRUE(config::parse_ghostty_conf(ghostty, dt));
+        ASSERT_EQ(dt.source, std::string("ghostty"));
+        ASSERT_EQ(dt.opacity.value_or(-1), 90);
+        ASSERT_EQ(config::to_hex_color(dt.theme.ansi[2]), std::string("#4ade80"));
+    }
+}
+
+MTEST(adaptive_opacity_round_trips_in_terminal_config) {
+    std::string path = tmp_path("adaptive-op");
+    std::remove(path.c_str());
+    {
+        config::TerminalConfig cfg(path);
+        auto s = cfg.get();
+        s.theme_name = "dotfiles";
+        s.ui_mode = "system";
+        s.adaptive_opacity = true;
+        cfg.set(s);
+        ASSERT_TRUE(cfg.save());
+    }
+    {
+        config::TerminalConfig cfg(path);
+        ASSERT_TRUE(cfg.load());
+        auto s = cfg.get();
+        ASSERT_EQ(s.theme_name, std::string("dotfiles"));
+        ASSERT_EQ(s.ui_mode, std::string("system"));
+        ASSERT_TRUE(s.adaptive_opacity);
+    }
+    std::remove(path.c_str());
+}
 
 MTEST(window_style_settings_round_trip_and_preset) {
     std::string path = tmp_path("winstyle");

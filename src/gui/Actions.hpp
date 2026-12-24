@@ -40,11 +40,12 @@ inline const QList<ActionInfo>& actionCatalog() {
         {"increase_font_size", QT_TRANSLATE_NOOP("Actions", "Zoom In"), "", "View"},
         {"decrease_font_size", QT_TRANSLATE_NOOP("Actions", "Zoom Out"), "", "View"},
         {"reset_font_size", QT_TRANSLATE_NOOP("Actions", "Reset Zoom"), "", "View"},
-        {"toggle_sidebar", QT_TRANSLATE_NOOP("Actions", "Toggle Sidebar"), "panel-left", "View"},
         {"toggle_fullscreen", QT_TRANSLATE_NOOP("Actions", "Toggle Full Screen"), "maximize", "View"},
         {"command_palette", QT_TRANSLATE_NOOP("Actions", "Command Palette"), "command", "View"},
         {"settings", QT_TRANSLATE_NOOP("Actions", "Settings"), "settings", "App"},
-        {"ai_popup", QT_TRANSLATE_NOOP("Actions", "Command Assistant"), "bot", "App"},
+        {"reset_terminal", QT_TRANSLATE_NOOP("Actions", "Reset Terminal"), "eraser", "Reset"},
+        {"reset_settings", QT_TRANSLATE_NOOP("Actions", "Reset All Settings to Defaults"), "eraser", "Reset"},
+        {"critter", QT_TRANSLATE_NOOP("Actions", "Type 'critter' (new pixel creature)"), "", "Shell"},
     };
     return actions;
 }

@@ -8,6 +8,8 @@ ScreenBuffer::ScreenBuffer(int rows, int cols, std::size_t scrollback_limit)
     : rows_(rows), cols_(cols), scrollback_limit_(scrollback_limit), scroll_bottom_(rows - 1) {
     primary_.assign(static_cast<std::size_t>(rows_), std::vector<Cell>(static_cast<std::size_t>(cols_)));
     alternate_.assign(static_cast<std::size_t>(rows_), std::vector<Cell>(static_cast<std::size_t>(cols_)));
+    primary_wrapped_.assign(static_cast<std::size_t>(rows_), false);
+    alternate_wrapped_.assign(static_cast<std::size_t>(rows_), false);
 }
 
 std::vector<std::vector<Cell>>& ScreenBuffer::grid() {
@@ -15,6 +17,18 @@ std::vector<std::vector<Cell>>& ScreenBuffer::grid() {
 }
 const std::vector<std::vector<Cell>>& ScreenBuffer::grid() const {
     return alt_active_ ? alternate_ : primary_;
+}
+std::vector<bool>& ScreenBuffer::grid_wrapped() {
+    return alt_active_ ? alternate_wrapped_ : primary_wrapped_;
+}
+const std::vector<bool>& ScreenBuffer::grid_wrapped() const {
+    return alt_active_ ? alternate_wrapped_ : primary_wrapped_;
+}
+bool ScreenBuffer::is_line_wrapped(int line) const {
+    if (line < 0 || line >= total_lines()) return false;
+    int sb = static_cast<int>(scrollback_.size());
+    if (line < sb) return scrollback_wrapped_[static_cast<std::size_t>(line)];
+    return grid_wrapped()[static_cast<std::size_t>(line - sb)];
 }
 
 std::vector<Cell>& ScreenBuffer::row_at(int row) {
@@ -37,6 +51,8 @@ void ScreenBuffer::resize(int rows, int cols) {
     };
     resize_one(primary_);
     resize_one(alternate_);
+    primary_wrapped_.resize(static_cast<std::size_t>(rows), false);
+    alternate_wrapped_.resize(static_cast<std::size_t>(rows), false);
     rows_ = rows;
     cols_ = cols;
     scroll_top_ = 0;
@@ -63,6 +79,7 @@ int ScreenBuffer::effective_scroll_bottom() const {
 void ScreenBuffer::scroll_up(int n) {
     if (n <= 0) return;
     auto& g = grid();
+    auto& gw = grid_wrapped();
     for (int i = 0; i < n; ++i) {
         // Only rows that scroll off the very top of a full-screen region
         // (scroll_top_ == 0) feed the scrollback, and only on the primary
@@ -71,8 +88,10 @@ void ScreenBuffer::scroll_up(int n) {
         if (scroll_top_ == 0 && !alt_active_) {
             if (scrollback_limit_ > 0) {
                 scrollback_.push_back(g[static_cast<std::size_t>(scroll_top_)]);
+                scrollback_wrapped_.push_back(gw[static_cast<std::size_t>(scroll_top_)]);
                 if (scrollback_.size() > scrollback_limit_) {
                     scrollback_.pop_front();
+                    scrollback_wrapped_.pop_front();
                 } else if (view_offset_ > 0) {
                     // Keep a scrolled-back viewport looking at the same content.
                     view_offset_ = std::min(view_offset_ + 1, static_cast<int>(scrollback_.size()));
@@ -81,29 +100,39 @@ void ScreenBuffer::scroll_up(int n) {
         }
         for (int r = scroll_top_; r < scroll_bottom_; ++r) {
             g[static_cast<std::size_t>(r)] = g[static_cast<std::size_t>(r + 1)];
+            gw[static_cast<std::size_t>(r)] = gw[static_cast<std::size_t>(r + 1)];
         }
         clear_row(g[static_cast<std::size_t>(scroll_bottom_)], Attributes{});
+        gw[static_cast<std::size_t>(scroll_bottom_)] = false;
     }
 }
 
 void ScreenBuffer::scroll_down(int n) {
     if (n <= 0) return;
     auto& g = grid();
+    auto& gw = grid_wrapped();
     for (int i = 0; i < n; ++i) {
         for (int r = scroll_bottom_; r > scroll_top_; --r) {
             g[static_cast<std::size_t>(r)] = g[static_cast<std::size_t>(r - 1)];
+            gw[static_cast<std::size_t>(r)] = gw[static_cast<std::size_t>(r - 1)];
         }
         clear_row(g[static_cast<std::size_t>(scroll_top_)], Attributes{});
+        gw[static_cast<std::size_t>(scroll_top_)] = false;
     }
 }
 
-void ScreenBuffer::newline() {
+void ScreenBuffer::advance_line(bool wrapped) {
     pending_wrap_ = false;
+    grid_wrapped()[static_cast<std::size_t>(cursor_row_)] = wrapped;
     if (cursor_row_ == effective_scroll_bottom()) {
         scroll_up(1);
     } else if (cursor_row_ < rows_ - 1) {
         cursor_row_++;
     }
+}
+
+void ScreenBuffer::newline() {
+    advance_line(false);
 }
 
 void ScreenBuffer::carriage_return() {
@@ -150,13 +179,13 @@ void ScreenBuffer::put_codepoint(char32_t cp, const Attributes& attrs) {
 
     if (pending_wrap_) {
         carriage_return();
-        newline();
+        advance_line(true);
     }
 
     if (width == 2 && cursor_col_ == cols_ - 1) {
         // Wide glyph doesn't fit in the last column: wrap first.
         carriage_return();
-        newline();
+        advance_line(true);
     }
 
     auto& row = row_at(cursor_row_);
@@ -188,42 +217,62 @@ void ScreenBuffer::erase_in_line(int mode) {
     for (int c = start; c <= end; ++c) {
         row[static_cast<std::size_t>(c)] = Cell{};
     }
+    if (mode == 0 || mode == 2) {
+        grid_wrapped()[static_cast<std::size_t>(cursor_row_)] = false;
+    }
 }
 
 void ScreenBuffer::erase_in_display(int mode) {
     auto& g = grid();
+    auto& gw = grid_wrapped();
     if (mode == 0) {
         erase_in_line(0);
-        for (int r = cursor_row_ + 1; r < rows_; ++r) clear_row(g[static_cast<std::size_t>(r)], Attributes{});
+        for (int r = cursor_row_ + 1; r < rows_; ++r) {
+            clear_row(g[static_cast<std::size_t>(r)], Attributes{});
+            gw[static_cast<std::size_t>(r)] = false;
+        }
     } else if (mode == 1) {
         erase_in_line(1);
-        for (int r = 0; r < cursor_row_; ++r) clear_row(g[static_cast<std::size_t>(r)], Attributes{});
+        for (int r = 0; r < cursor_row_; ++r) {
+            clear_row(g[static_cast<std::size_t>(r)], Attributes{});
+            gw[static_cast<std::size_t>(r)] = false;
+        }
+        gw[static_cast<std::size_t>(cursor_row_)] = false;
     } else {
-        for (int r = 0; r < rows_; ++r) clear_row(g[static_cast<std::size_t>(r)], Attributes{});
+        for (int r = 0; r < rows_; ++r) {
+            clear_row(g[static_cast<std::size_t>(r)], Attributes{});
+            gw[static_cast<std::size_t>(r)] = false;
+        }
     }
 }
 
 void ScreenBuffer::insert_lines(int n) {
     if (n <= 0) return;
     auto& g = grid();
+    auto& gw = grid_wrapped();
     if (cursor_row_ < scroll_top_ || cursor_row_ > scroll_bottom_) return;
     for (int i = 0; i < n; ++i) {
         for (int r = scroll_bottom_; r > cursor_row_; --r) {
             g[static_cast<std::size_t>(r)] = g[static_cast<std::size_t>(r - 1)];
+            gw[static_cast<std::size_t>(r)] = gw[static_cast<std::size_t>(r - 1)];
         }
         clear_row(g[static_cast<std::size_t>(cursor_row_)], Attributes{});
+        gw[static_cast<std::size_t>(cursor_row_)] = false;
     }
 }
 
 void ScreenBuffer::delete_lines(int n) {
     if (n <= 0) return;
     auto& g = grid();
+    auto& gw = grid_wrapped();
     if (cursor_row_ < scroll_top_ || cursor_row_ > scroll_bottom_) return;
     for (int i = 0; i < n; ++i) {
         for (int r = cursor_row_; r < scroll_bottom_; ++r) {
             g[static_cast<std::size_t>(r)] = g[static_cast<std::size_t>(r + 1)];
+            gw[static_cast<std::size_t>(r)] = gw[static_cast<std::size_t>(r + 1)];
         }
         clear_row(g[static_cast<std::size_t>(scroll_bottom_)], Attributes{});
+        gw[static_cast<std::size_t>(scroll_bottom_)] = false;
     }
 }
 
@@ -415,12 +464,16 @@ char32_t fold_case(char32_t cp) {
 
 void ScreenBuffer::clear_scrollback() {
     scrollback_.clear();
+    scrollback_wrapped_.clear();
     view_offset_ = 0;
 }
 
 void ScreenBuffer::set_scrollback_limit(std::size_t limit) {
     scrollback_limit_ = limit;
-    while (scrollback_.size() > scrollback_limit_) scrollback_.pop_front();
+    while (scrollback_.size() > scrollback_limit_) {
+        scrollback_.pop_front();
+        scrollback_wrapped_.pop_front();
+    }
     view_offset_ = std::min(view_offset_, static_cast<int>(scrollback_.size()));
 }
 
@@ -482,9 +535,12 @@ std::string ScreenBuffer::text_range(int line0, int col0, int line1, int col1) c
             if (cell.width == 0) continue; // continuation half of a wide glyph
             append_utf8(row_text, cell.codepoint == 0 ? U' ' : cell.codepoint);
         }
-        while (!row_text.empty() && row_text.back() == ' ') row_text.pop_back();
+        const bool soft_wrap = (line < line1) && is_line_wrapped(line);
+        if (!soft_wrap) {
+            while (!row_text.empty() && row_text.back() == ' ') row_text.pop_back();
+        }
         out += row_text;
-        if (line < line1) out.push_back('\n');
+        if (line < line1 && !soft_wrap) out.push_back('\n');
     }
     return out;
 }

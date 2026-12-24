@@ -21,11 +21,11 @@ class LineEditor {
 public:
     static bool is_terminal_interactive();
 
-    // Builds the Date/Time status badge line (printed once above prompt)
-    static std::string build_date_badge(const std::string& cwd);
+    // Builds the top status/context line (printed once above prompt)
+    static std::string build_date_badge(const std::string& cwd, int last_exit = 0, long long duration_sec = 0);
 
     // Builds the single-line powerline prompt (without newlines for smooth in-place line editing)
-    static std::string build_powerline_prompt(const std::string& cwd);
+    static std::string build_powerline_prompt(const std::string& cwd, int last_exit = 0);
 
     // Reads an interactive line from stdin with:
     //   - Real-time dim ghost autosuggestions

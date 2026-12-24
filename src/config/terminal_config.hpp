@@ -46,15 +46,16 @@ struct TerminalSettings {
     // --- Appearance ---
     // A builtin theme id (config/theme.hpp) or "zephyr-auto", which picks
     // Zephyr Dark/Light to match the light/dark mode of the window chrome.
-    std::string theme_name = "zephyr-auto";
+    std::string theme_name = "zephyr-mocha";
     std::string ui_mode = "dark";       // dark | light | system (chrome follows this)
-    std::string accent_color = "#8b7cf6";
+    std::string accent_color = "#cba6f7";
     int window_opacity = 100;           // percent, 30..100 (needs a compositor)
+    bool adaptive_opacity = false;      // use background_opacity from dotfiles when available
     std::string background_image;       // optional image path drawn behind the text
     int background_image_opacity = 15;  // percent, 0..100
-    bool tab_bar_visible = true;
-    bool sidebar_visible = true;
-    int padding = 6;
+    bool tab_bar_visible = false;       // always show; otherwise only with 2+ tabs
+    bool sidebar_visible = false;       // legacy: the sidebar was removed
+    int padding = 8;
 
     // --- Window style ("rice" look) ---
     bool glow_border = false;           // rounded window with a glowing gradient border
@@ -68,12 +69,21 @@ struct TerminalSettings {
     bool animations_enabled = true;
     bool reduced_motion = false;        // also forced on by ZEPHYR_REDUCED_MOTION=1
 
+    // --- Shell integration ---
+    bool zsh_integration = true;        // Zephyr zsh look: powerline prompt, completion, plugins
+    bool startup_critter = true;        // pixel-creature greeting when zsh starts
+
+    // --- Migration ---
+    // 2 = kitty + zsh redesign. Older configs (no key) are moved to the new
+    // look once by TerminalConfig::load(); personal choices like fonts stay.
+    int ui_version = 2;
+
     // --- Startup ---
     bool restore_session = true;
     std::string default_profile = "Default";
 
     // --- Performance ---
-    int max_fps = 60;                   // repaint coalescing cap: 30 | 60 | 120
+    int max_fps = 120;                  // repaint coalescing cap: 30 | 60 | 120 | 144 | 240
 
     ColorPalette palette = ColorPalette::vivid_neon(); // legacy CLI palette
 
@@ -85,6 +95,9 @@ struct TerminalSettings {
 // rounded border, no header/sidebar. Starts from `base` so fonts, shell and
 // other personal choices are kept.
 TerminalSettings neon_night_preset(TerminalSettings base);
+
+// Factory defaults (what "Reset All Settings" restores).
+inline TerminalSettings default_settings() { TerminalSettings s; s.sanitize(); return s; }
 
 class TerminalConfig {
 public:
@@ -101,6 +114,7 @@ public:
 private:
     Config config_;
     TerminalSettings settings_;
+    bool migrated_ = false;
 
     void settings_from_config();
     void settings_to_config();

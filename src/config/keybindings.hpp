@@ -28,6 +28,7 @@ public:
     void set(const std::string& action, const std::string& combo);
     // Drops a user override so the built-in default applies again.
     void reset(const std::string& action);
+    void reset_all(); // every action back to its default shortcut
     std::string default_combo(const std::string& action) const;
 
     // All action -> combo pairs currently in effect (defaults plus any

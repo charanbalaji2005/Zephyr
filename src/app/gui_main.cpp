@@ -16,6 +16,8 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QIcon>
+#include <QStyleHints>
+#include <QTimer>
 
 #include <cstdio>
 
@@ -59,9 +61,17 @@ int main(int argc, char** argv) {
     parser.process(app);
 
     gui::UiTheme::captureSystemPalette();
+    gui::UiTheme::reloadDotfileTheme();
     auto& ctx = gui::AppContext::instance();
     gui::UiTheme::apply();
     QObject::connect(&ctx, &gui::AppContext::settingsChanged, &app, []() { gui::UiTheme::apply(); });
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &app, [&ctx]() {
+        gui::UiTheme::captureSystemPalette();
+        gui::UiTheme::apply();
+        emit ctx.settingsChanged();
+    });
+#endif
 
     const bool explicit_launch = !command.isEmpty() || parser.isSet(profile_opt) || parser.isSet(dir_opt);
     gui::MainWindow* window = nullptr;
@@ -92,5 +102,17 @@ int main(int argc, char** argv) {
         window = new gui::MainWindow(restore ? &session : nullptr);
     }
     window->show();
+    // Developer hook: ZEPHYR_SCREENSHOT=out.png [ZEPHYR_SCREENSHOT_DELAY=ms] saves the
+    // window once the shell has started and quits (works with QT_QPA_PLATFORM=offscreen).
+    if (const QString shot = qEnvironmentVariable("ZEPHYR_SCREENSHOT"); !shot.isEmpty()) {
+        const int delay = qEnvironmentVariableIntValue("ZEPHYR_SCREENSHOT_DELAY");
+        for (int i = 1; i < qEnvironmentVariableIntValue("ZEPHYR_SCREENSHOT_TABS"); ++i) {
+            window->openTab(gui::LaunchSpec::fromProfile(ctx.defaultProfile()));
+        }
+        QTimer::singleShot(delay > 0 ? delay : 2500, window, [window, shot]() {
+            window->grab().save(shot);
+            QApplication::quit();
+        });
+    }
     return app.exec();
 }
