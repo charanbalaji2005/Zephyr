@@ -56,3 +56,14 @@ MTEST(github_auth_status_parsing) {
     ASSERT_EQ(GitHubIntegration::parse_auth_status("You are not logged into any GitHub hosts."), std::string(""));
     ASSERT_EQ(GitHubIntegration::parse_auth_status("X Failed to log in to github.com account octo-cat (keyring)"), std::string(""));
 }
+
+MTEST(github_staged_files_formatting) {
+    ASSERT_EQ(GitHubIntegration::format_staged_files(""), std::string(""));
+    const std::string out = GitHubIntegration::format_staged_files("A\ta b.txt\nM\tm.c\nD\td.c\nR100\told.c\tnew.c\n", 3);
+    ASSERT_TRUE(out.find("4 files") != std::string::npos);
+    ASSERT_TRUE(out.find("+ new") != std::string::npos);
+    ASSERT_TRUE(out.find("a b.txt") != std::string::npos);
+    ASSERT_TRUE(out.find("- deleted") != std::string::npos);
+    ASSERT_TRUE(out.find("and 1 more") != std::string::npos);
+    ASSERT_TRUE(GitHubIntegration::format_staged_files("R100\told.c\tnew.c\n").find("old.c → new.c") != std::string::npos);
+}

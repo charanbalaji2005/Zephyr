@@ -24,6 +24,9 @@ public:
     static std::string signed_in_account();
     // Picks the account name out of `gh auth status` output.
     static std::string parse_auth_status(const std::string& output);
+    // Renders `git diff --cached --name-status` output as a colored list of
+    // at most `max_files` entries; "" if nothing is staged.
+    static std::string format_staged_files(const std::string& name_status, std::size_t max_files = 20);
 
 private:
     static int login();

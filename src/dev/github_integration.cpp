@@ -363,8 +363,48 @@ int GitHubIntegration::handle_gh_command(const std::vector<std::string>& argv) {
     return 0;
 }
 
+std::string GitHubIntegration::format_staged_files(const std::string& name_status, std::size_t max_files) {
+    std::istringstream in(name_status);
+    std::string line, list;
+    std::size_t count = 0;
+    while (std::getline(in, line)) {
+        const auto tab = line.find('\t'); // "A\tpath" or "R100\told\tnew"
+        if (tab == std::string::npos || tab == 0) continue;
+        if (++count > max_files) continue;
+        std::string path = line.substr(tab + 1);
+        if (const auto second = path.find('\t'); second != std::string::npos) path.replace(second, 1, " → ");
+        const char* label = "\033[1;33m~ modified";
+        switch (line[0]) {
+            case 'A': label = "\033[1;32m+ new     "; break;
+            case 'D': label = "\033[1;31m- deleted "; break;
+            case 'R': label = "\033[1;36m→ renamed "; break;
+            case 'C': label = "\033[1;36m+ copied  "; break;
+            default: break;
+        }
+        list += std::string("  ") + label + "\033[0m  " + path + "\n";
+    }
+    if (count == 0) return "";
+    std::string out = "\033[1;32m✓\033[0m Staged for commit: \033[1m" + std::to_string(count) +
+                      (count == 1 ? " file" : " files") + "\033[0m\n" + list;
+    if (count > max_files) {
+        out += "  \033[2m… and " + std::to_string(count - max_files) + " more (git status shows all)\033[0m\n";
+    }
+    return out;
+}
+
 void GitHubIntegration::on_post_command_hint(const std::string& raw_cmd, int exit_code) {
     if (!is_hints_enabled()) return;
+
+    // 'git add' prints nothing on success, so list what is staged now. Only for
+    // a plain command: after "git add . && git commit" the index says little.
+    if (raw_cmd.rfind("git add ", 0) == 0) {
+        if (exit_code != 0 || raw_cmd.find_first_of("|&;") != std::string::npos ||
+            raw_cmd.find(" -n") != std::string::npos || raw_cmd.find(" --dry-run") != std::string::npos) return;
+        const std::string staged = format_staged_files(
+            execute_capture("git -c core.quotepath=off --no-pager diff --cached --no-ext-diff --no-color --name-status"));
+        std::cout << (staged.empty() ? "\033[2mNothing to stage: no changes since the last commit.\033[0m\n" : staged);
+        return;
+    }
 
     // Check if user ran 'git init'
     if (raw_cmd == "git init" || raw_cmd.rfind("git init ", 0) == 0) {
