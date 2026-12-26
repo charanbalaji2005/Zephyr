@@ -52,6 +52,9 @@ const char* kBuiltinNames[] = {
 } // namespace
 
 bool is_builtin(const std::string& name) {
+    // The official GitHub CLI wins over our helper of the same name; Zephyr's
+    // own commands stay available as `github ...` and `zephyr gh ...`.
+    if (name == "gh" && dev::GitHubIntegration::has_github_cli()) return false;
     for (auto* n : kBuiltinNames)
         if (name == n) return true;
     return false;

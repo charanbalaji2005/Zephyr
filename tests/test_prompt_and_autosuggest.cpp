@@ -3,6 +3,7 @@
 
 #include "mini_test.hpp"
 #include "../src/shell/autosuggest_engine.hpp"
+#include "../src/shell/line_editor.hpp"
 #include "../src/dev/icon_provider.hpp"
 
 #include <algorithm>
@@ -568,3 +569,10 @@ MTEST(icon_all_file_types_unicode) {
     ASSERT_TRUE(std::string(IconSet::file_lock(t)).size() > 0);
 }
 
+
+MTEST(normalize_paste_preserves_lines_and_strips_prompts) {
+    ASSERT_EQ(LineEditor::normalize_paste("git add .\r\ngit push\r\r"), std::string("git add .\ngit push"));
+    ASSERT_EQ(LineEditor::normalize_paste("$ a\r$ b $ c"), std::string("a\nb $ c"));
+    ASSERT_EQ(LineEditor::normalize_paste("a\xC2\xA0 b\x1b\x07"), std::string("a  b"));
+    ASSERT_EQ(LineEditor::normalize_paste("\r\n"), std::string(""));
+}

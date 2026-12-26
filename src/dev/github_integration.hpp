@@ -17,6 +17,17 @@ public:
     static void on_post_command_hint(const std::string& raw_cmd, int exit_code);
     static bool is_hints_enabled();
     static void set_hints_enabled(bool enabled);
+
+    // True if the official GitHub CLI (`gh`) is on PATH.
+    static bool has_github_cli();
+    // Account signed in through `gh`, or "" if none. Contacts GitHub.
+    static std::string signed_in_account();
+    // Picks the account name out of `gh auth status` output.
+    static std::string parse_auth_status(const std::string& output);
+
+private:
+    static int login();
+    static int logout();
 };
 
 } // namespace zephyr::dev

@@ -43,6 +43,10 @@ public:
         const std::vector<std::string>& history
     );
 
+    // Cleans pasted text for the edit buffer: line endings become \n, control
+    // characters go, surrounding blank lines and leading "$ " prompts are dropped.
+    static std::string normalize_paste(const std::string& raw);
+
 private:
     static void draw_history_preview(
         std::ostream& out,

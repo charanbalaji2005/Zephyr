@@ -2,12 +2,15 @@
 #include "github_integration.hpp"
 #include "git_intel.hpp"
 
+#include <cerrno>
+#include <csignal>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace zephyr::dev {
@@ -66,6 +69,31 @@ std::string execute_capture(const std::string& cmd) {
     return result;
 }
 
+// Runs a program on the terminal and returns its exit status. Unlike
+// system(), the child gets default SIGINT handling even though the shell
+// ignores it, so Ctrl+C can cancel a login that is waiting for the browser.
+int run_program(const std::vector<std::string>& argv) {
+    std::cout.flush();
+    std::cerr.flush();
+    std::vector<char*> args;
+    for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+    args.push_back(nullptr);
+    const pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+        signal(SIGINT, SIG_DFL);
+        signal(SIGQUIT, SIG_DFL);
+        execvp(args[0], args.data());
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return 1;
+    }
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
 static bool s_hints_override_active = false;
 static bool s_hints_override_val = true;
 
@@ -86,10 +114,84 @@ void GitHubIntegration::set_hints_enabled(bool enabled) {
     write_file_contents(cfg_path, std::string("{\n  \"hints_enabled\": ") + (enabled ? "true" : "false") + "\n}\n");
 }
 
+bool GitHubIntegration::has_github_cli() {
+    const char* path = std::getenv("PATH");
+    std::istringstream dirs(path ? path : "");
+    std::string dir;
+    while (std::getline(dirs, dir, ':')) {
+        const std::string full = (dir.empty() ? "." : dir) + "/gh";
+        struct stat st{};
+        if (stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode) && access(full.c_str(), X_OK) == 0) return true;
+    }
+    return false;
+}
+
+std::string GitHubIntegration::parse_auth_status(const std::string& output) {
+    // "✓ Logged in to github.com account NAME (path)"
+    const std::string marker = "Logged in to github.com account ";
+    const auto at = output.find(marker);
+    if (at == std::string::npos) return "";
+    const auto start = at + marker.size();
+    return output.substr(start, output.find_first_of(" \t\r\n", start) - start);
+}
+
+std::string GitHubIntegration::signed_in_account() {
+    if (!has_github_cli()) return "";
+    return parse_auth_status(execute_capture("gh auth status --active --hostname github.com"));
+}
+
+int GitHubIntegration::login() {
+    if (!has_github_cli()) {
+        std::cout << "\n\033[1;33mℹ Browser sign-in needs the GitHub CLI, which isn't installed.\033[0m\n\n"
+                  << "  Fedora:        \033[1;36msudo dnf install gh\033[0m\n"
+                  << "  Debian/Ubuntu: \033[1;36msudo apt install gh\033[0m\n"
+                  << "  Arch:          \033[1;36msudo pacman -S github-cli\033[0m\n\n"
+                  << "Then run \033[1;32mzephyr gh login\033[0m again, or use an SSH key instead: "
+                  << "\033[1;32mzephyr gh connect\033[0m\n\n";
+        return 1;
+    }
+    std::string account = signed_in_account();
+    if (!account.empty()) {
+        std::cout << "\n \033[1;32m✓\033[0m Already signed in to GitHub as \033[1;33m@" << account << "\033[0m\n\n"
+                  << "  Add another account:  \033[1;36mgh auth login\033[0m\n"
+                  << "  Switch accounts:      \033[1;36mgh auth switch\033[0m\n"
+                  << "  Sign out:             \033[1;36mzephyr gh logout\033[0m\n\n";
+        return 0;
+    }
+
+    std::cout << "\n\033[1;37mSign in to GitHub\033[0m\n"
+              << "Copy the one-time code below, press Enter, and approve it in your browser. Ctrl+C cancels.\n\n";
+    const int status = run_program({"gh", "auth", "login", "--hostname", "github.com", "--web", "--git-protocol", "https"});
+    if (status != 0) {
+        std::cout << "\n\033[1;33mℹ GitHub sign-in was not completed.\033[0m\n\n";
+        return status;
+    }
+    // Lets plain git push / pull / clone over https use this login.
+    const bool git_ready = run_program({"gh", "auth", "setup-git", "--hostname", "github.com"}) == 0;
+    account = signed_in_account();
+    std::cout << "\n \033[1;32m✓\033[0m Signed in to GitHub"
+              << (account.empty() ? "" : " as \033[1;33m@" + account + "\033[0m") << "\n";
+    if (git_ready) std::cout << " \033[1;32m✓\033[0m git push, pull and clone (https) use this login\n";
+    else std::cout << " \033[1;33m⚠\033[0m git isn't using this login yet; run: gh auth setup-git\n";
+    std::cout << "\n";
+    return 0;
+}
+
+int GitHubIntegration::logout() {
+    if (!has_github_cli()) {
+        std::cout << "\nThe GitHub CLI isn't installed, so there is no browser login to sign out of.\n\n";
+        return 0;
+    }
+    return run_program({"gh", "auth", "logout", "--hostname", "github.com"});
+}
+
 int GitHubIntegration::handle_gh_command(const std::vector<std::string>& argv) {
     std::string action = (argv.size() >= 2) ? argv[1] : "status";
 
-    if (action == "connect" || action == "login" || action == "auth") {
+    if (action == "login") return login();
+    if (action == "logout" || action == "disconnect") return logout();
+
+    if (action == "connect" || action == "auth") {
         std::string home = get_home_dir();
         std::string ssh_dir = home + "/.ssh";
         std::string key_file = get_ssh_key_path();
@@ -210,15 +312,16 @@ int GitHubIntegration::handle_gh_command(const std::vector<std::string>& argv) {
         return 0;
     }
 
-    if (action == "disconnect") {
-        std::cout << "\n\033[1;33mℹ Zephyr GitHub connection configuration unlinked.\033[0m\n\n";
-        return 0;
-    }
-
     // Default: status
     std::cout << "\n\033[1;36m┌─── GitHub Integration Status ────────────────────────────────────────────────┐\033[0m\n";
     std::string key_file = get_ssh_key_path();
-    std::string test_output = execute_capture("ssh -o StrictHostKeyChecking=accept-new -T git@github.com");
+    const std::string account = signed_in_account();
+    if (!account.empty()) {
+        std::cout << "\033[1;37m│\033[0m Login   : \033[1;32m✓ Signed in\033[0m as \033[1;33m@" << account << "\033[0m\n";
+    } else {
+        std::cout << "\033[1;37m│\033[0m Login   : \033[1;33m○ Not signed in\033[0m (run: zephyr gh login)\n";
+    }
+    std::string test_output = execute_capture("ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -T git@github.com");
 
     if (test_output.find("successfully authenticated") != std::string::npos) {
         std::string gh_user = "user";
@@ -234,9 +337,7 @@ int GitHubIntegration::handle_gh_command(const std::vector<std::string>& argv) {
                   << "\033[1;37m│\033[0m GitHub  : \033[1;32m✓ Authenticated\033[0m\n"
                   << "\033[1;37m│\033[0m Key     : " << key_file << "\n";
     } else {
-        std::cout << "\033[1;37m│\033[0m Account : \033[1;31mNot Connected\033[0m\n"
-                  << "\033[1;37m│\033[0m SSH     : \033[1;33m○ Setup Required\033[0m\n"
-                  << "\033[1;37m│\033[0m Key     : " << key_file << "\n";
+        std::cout << "\033[1;37m│\033[0m SSH     : \033[1;33m○ Not set up\033[0m (optional, only for git@github.com: remotes)\n";
     }
 
     auto status = GitIntel::inspect_directory(".");
@@ -251,7 +352,9 @@ int GitHubIntegration::handle_gh_command(const std::vector<std::string>& argv) {
     }
     std::cout << "\033[1;36m└──────────────────────────────────────────────────────────────────────────────┘\033[0m\n\n"
               << "\033[1;37mCommands:\033[0m\n"
-              << "  \033[1;32mzephyr gh connect\033[0m          1-click GitHub connection & SSH setup\n"
+              << "  \033[1;32mzephyr gh login\033[0m            Sign in with your browser\n"
+              << "  \033[1;32mzephyr gh logout\033[0m           Sign out\n"
+              << "  \033[1;32mzephyr gh connect\033[0m          Set up an SSH key for git@github.com: remotes\n"
               << "  \033[1;32mzephyr gh status\033[0m           View connection and remote repository status\n"
               << "  \033[1;32mzephyr gh key\033[0m              Display public SSH key\n"
               << "  \033[1;32mzephyr gh repo create\033[0m      Create & link new GitHub repository\n"
@@ -273,7 +376,7 @@ void GitHubIntegration::on_post_command_hint(const std::string& raw_cmd, int exi
                           << "\033[1;36m╰──────────────────────────────────────────────╯\033[0m\n\n"
                           << "Connect this repository to GitHub:\n\n"
                           << "  \033[1;33m1.\033[0m Connect GitHub account:\n"
-                          << "     \033[1;32mzephyr gh connect\033[0m\n\n"
+                          << "     \033[1;32mzephyr gh login\033[0m\n\n"
                           << "  \033[1;33m2.\033[0m Create a GitHub repository:\n"
                           << "     \033[1;32mzephyr gh repo create <repo-name>\033[0m\n\n"
                           << "  \033[1;33m3.\033[0m Add it as the remote:\n"
@@ -282,7 +385,7 @@ void GitHubIntegration::on_post_command_hint(const std::string& raw_cmd, int exi
                           << "     \033[1;36mgit add .\033[0m\n"
                           << "     \033[1;36mgit commit -m \"Initial commit\"\033[0m\n"
                           << "     \033[1;36mgit push -u origin main\033[0m\n\n"
-                          << "Run:  \033[1;32mzephyr gh connect\033[0m  to get started.\n\n";
+                          << "Run:  \033[1;32mzephyr gh login\033[0m  to get started.\n\n";
             }
         }
         return;
@@ -292,8 +395,8 @@ void GitHubIntegration::on_post_command_hint(const std::string& raw_cmd, int exi
     if (raw_cmd.rfind("git clone", 0) == 0 && exit_code != 0) {
         if (raw_cmd.find("git@github.com") != std::string::npos || raw_cmd.find("github.com") != std::string::npos) {
             std::cout << "\n\033[1;33m⚠ GitHub authentication may not be configured.\033[0m\n\n"
-                      << "Zephyr can configure GitHub SSH authentication for you in 1 click:\n\n"
-                      << "    \033[1;32mzephyr gh connect\033[0m\n\n"
+                      << "    \033[1;32mzephyr gh login\033[0m      sign in with your browser (https:// URLs)\n"
+                      << "    \033[1;32mzephyr gh connect\033[0m    set up an SSH key (git@github.com: URLs)\n\n"
                       << "Then retry your clone command.\n\n";
         }
     }

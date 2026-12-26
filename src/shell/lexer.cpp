@@ -1,6 +1,8 @@
 // zephyr-shell / lexer.cpp
 #include "lexer.hpp"
 
+#include <cctype>
+
 namespace zephyr::shell {
 
 Lexer::Lexer(std::string input) : input_(std::move(input)) {}
@@ -146,6 +148,115 @@ std::vector<Token> Lexer::tokenize(std::string* error) {
     finish_word();
     tokens.push_back(Token{TokenType::End, {}});
     return tokens;
+}
+
+namespace {
+
+bool is_blank(char c) { return c == ' ' || c == '\t'; }
+
+// Last characters show that the command continues on the next line.
+bool ends_with_operator(const std::string& s) {
+    const std::size_t e = s.find_last_not_of(" \t");
+    if (e == std::string::npos) return false;
+    return s[e] == '|' || (s[e] == '&' && e > 0 && s[e - 1] == '&');
+}
+
+} // namespace
+
+std::vector<std::string> split_commands(const std::string& script) {
+    std::vector<std::string> out;
+    std::string cur;
+    char quote = 0;
+    int depth = 0; // unclosed $( ... )
+    auto finish = [&]() {
+        const std::size_t b = cur.find_first_not_of(" \t");
+        if (b != std::string::npos) {
+            out.push_back(cur.substr(b, cur.find_last_not_of(" \t") - b + 1));
+        }
+        cur.clear();
+    };
+    for (std::size_t i = 0; i < script.size(); ++i) {
+        const char c = script[i];
+        const char next = i + 1 < script.size() ? script[i + 1] : '\0';
+        if (quote == '\'') {
+            cur.push_back(c);
+            if (c == '\'') quote = 0;
+            continue;
+        }
+        if (c == '\\') {
+            if (next == '\n') { ++i; continue; } // line continuation
+            cur.push_back(c);
+            if (next) { cur.push_back(next); ++i; }
+            continue;
+        }
+        if (quote == '"') {
+            cur.push_back(c);
+            if (c == '"') quote = 0;
+            continue;
+        }
+        if (c == '\'' || c == '"') { quote = c; cur.push_back(c); continue; }
+        if (c == '$' && next == '(') { depth++; cur += "$("; ++i; continue; }
+        if (depth > 0 && c == '(') depth++;
+        if (depth > 0 && c == ')') depth--;
+        if (c == '#' && (cur.empty() || is_blank(cur.back()) || cur.back() == ';' || cur.back() == '\n')) {
+            while (i + 1 < script.size() && script[i + 1] != '\n') ++i;
+            continue;
+        }
+        if (c == '\n' && depth == 0) {
+            if (ends_with_operator(cur)) cur.push_back(' ');
+            else finish();
+            continue;
+        }
+        cur.push_back(c);
+    }
+    finish();
+    return out;
+}
+
+bool needs_posix_shell(const std::string& script) {
+    char quote = 0;
+    bool command_pos = true; // at a place where a command name may start
+    for (std::size_t i = 0; i < script.size(); ++i) {
+        const char c = script[i];
+        const char next = i + 1 < script.size() ? script[i + 1] : '\0';
+        if (quote) {
+            if (c == '\\' && quote == '"') ++i;
+            else if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '\n' || c == ';' || c == '|' || c == '&') { command_pos = true; continue; }
+        if (is_blank(c)) continue;
+        if (c == '#' && (i == 0 || is_blank(script[i - 1]) || script[i - 1] == '\n' || script[i - 1] == ';')) {
+            while (i + 1 < script.size() && script[i + 1] != '\n') ++i;
+            continue;
+        }
+        if (c == '<' && next == '<') return true;
+        if (command_pos) {
+            command_pos = false;
+            if (c == '(' || c == '{') return true;
+            std::size_t e = i;
+            while (e < script.size() && (std::isalnum(static_cast<unsigned char>(script[e])) || script[e] == '_')) ++e;
+            const std::string word = script.substr(i, e - i);
+            if (e > i && e < script.size() && !std::isdigit(static_cast<unsigned char>(word[0])) &&
+                (script[e] == '=' || script[e] == '(')) return true;
+            for (const char* kw : {"if", "for", "while", "until", "case", "select", "function"}) {
+                if (word == kw && (e == script.size() || is_blank(script[e]) || script[e] == '\n')) return true;
+            }
+            if (script.compare(i, 2, "[[") == 0) return true;
+        }
+        if (c == '\\') { ++i; continue; }
+        if (c == '\'' || c == '"') quote = c;
+    }
+    return false;
+}
+
+std::string single_quote(const std::string& text) {
+    std::string out = "'";
+    for (char c : text) {
+        if (c == '\'') out += "'\\''";
+        else out.push_back(c);
+    }
+    return out + "'";
 }
 
 } // namespace zephyr::shell

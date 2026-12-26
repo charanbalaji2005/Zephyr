@@ -50,6 +50,7 @@ private:
 
     std::vector<std::string> builtins_;
     std::vector<std::string> path_executables_;
+    bool index_overridden_ = false; // test-supplied PATH: don't consult the real one
 };
 
 // Classic Levenshtein edit distance. Exposed for testing and for reuse

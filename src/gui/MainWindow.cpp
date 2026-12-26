@@ -356,6 +356,15 @@ void MainWindow::rebuildPalette() {
         s.glow_border = !s.glow_border;
         AppContext::instance().setSettings(s);
     });
+    // Typed at the prompt like every other panel command: runs on Enter.
+    for (const auto& [label, command] : {std::pair{tr("GitHub: Sign In"), "zephyr gh login"},
+                                         std::pair{tr("GitHub: Account Status"), "zephyr gh status"},
+                                         std::pair{tr("GitHub: Sign Out"), "zephyr gh logout"}}) {
+        const QString text = QString::fromLatin1(command);
+        add_dynamic(tr("GitHub"), QStringLiteral("user"), label, [this, text] {
+            if (auto* p = currentPane()) p->view()->insertText(text);
+        });
+    }
     add_dynamic(tr("App"), QStringLiteral("info"), tr("About Zephyr"), [this] { showAbout(); });
     palette_->setActions(list);
 }

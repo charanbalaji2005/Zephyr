@@ -74,6 +74,7 @@ void print_usage() {
         "  workspace rm <name>         delete a saved workspace\n"
         "  session save <file>         save recorded session trace to file\n\n"
         "Developer Tooling:\n"
+        "  gh login                    Sign in to GitHub with your browser\n"
         "  auth github                 1-click GitHub SSH key setup & live authentication\n"
         "  ssh [alias]                 manage & connect to SSH remote workspaces (~/.ssh/config)\n"
         "  plugins                     list active extensible plugins & hooks (~/.config/zephyr/plugins/)\n"

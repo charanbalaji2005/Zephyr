@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <dirent.h>
+#include <sstream>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -39,6 +40,7 @@ CommandAnalyzer::CommandAnalyzer(std::vector<std::string> builtins) : builtins_(
 
 void CommandAnalyzer::refresh_path_index(const char* path_override) {
     path_executables_.clear();
+    index_overridden_ = path_override != nullptr;
     const char* path = path_override ? path_override : std::getenv("PATH");
     if (!path) return;
 
@@ -80,7 +82,20 @@ bool CommandAnalyzer::is_known(const std::string& name) const {
     if (path_executables_.empty()) {
         const_cast<CommandAnalyzer*>(this)->refresh_path_index();
     }
-    return std::binary_search(path_executables_.begin(), path_executables_.end(), name);
+    if (std::binary_search(path_executables_.begin(), path_executables_.end(), name)) return true;
+    if (index_overridden_) return false;
+
+    // The index is a snapshot. A tool installed (or added to PATH) since it
+    // was taken must not be reported as a typo, so look on disk as well.
+    const char* path = std::getenv("PATH");
+    std::istringstream dirs(path ? path : "");
+    std::string dir;
+    while (std::getline(dirs, dir, ':')) {
+        const std::string full = (dir.empty() ? "." : dir) + "/" + name;
+        struct stat st{};
+        if (stat(full.c_str(), &st) == 0 && S_ISREG(st.st_mode) && access(full.c_str(), X_OK) == 0) return true;
+    }
+    return false;
 }
 
 std::optional<Suggestion> CommandAnalyzer::analyze(const std::string& command_name) const {

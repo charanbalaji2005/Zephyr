@@ -1,6 +1,7 @@
 #include "shell.hpp"
 #include "line_editor.hpp"
 #include "builtins.hpp"
+#include "lexer.hpp"
 #include "../ai/command_analyzer.hpp"
 #include "../dev/github_integration.hpp"
 #include "../dev/ide_detector.hpp"
@@ -11,9 +12,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <deque>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -239,13 +242,17 @@ int Shell::run_interactive(std::istream& in, std::ostream& out, std::ostream& er
 
     int last_exit = 0;
     long long last_duration_sec = 0;
+    std::deque<std::string> pending; // rest of a pasted multi-line block
 
     while (true) {
         std::string line;
         char cwd[4096] = "";
         getcwd(cwd, sizeof(cwd));
 
-        if (is_real_interactive) {
+        if (!pending.empty()) {
+            line = std::move(pending.front());
+            pending.pop_front();
+        } else if (is_real_interactive) {
             std::string date_badge = LineEditor::build_date_badge(cwd, last_exit, last_duration_sec);
             out << date_badge << "\n";
             out.flush();
@@ -254,6 +261,19 @@ int Shell::run_interactive(std::istream& in, std::ostream& out, std::ostream& er
             line = LineEditor::read_line(in, out, powerline_p, executor_.history());
             if (line == "exit" && executor_.history().empty()) {
                 return 0;
+            }
+            if (line.find('\n') != std::string::npos) {
+                if (needs_posix_shell(line)) {
+                    out << "\033[38;2;127;132;156m↪ running this block with bash\033[0m\n";
+                    out.flush();
+                    line = "bash -c " + single_quote(line);
+                } else {
+                    // Run the block in order, one command at a time.
+                    for (auto& cmd : split_commands(line)) pending.push_back(std::move(cmd));
+                    if (pending.empty()) continue;
+                    line = std::move(pending.front());
+                    pending.pop_front();
+                }
             }
         } else {
             if (interactive_) {
@@ -296,7 +316,7 @@ int Shell::run_interactive(std::istream& in, std::ostream& out, std::ostream& er
                     struct termios orig_t{}, raw_t{};
                     if (tcgetattr(STDIN_FILENO, &orig_t) == 0) {
                         raw_t = orig_t;
-                        raw_t.c_lflag &= ~(ICANON | ECHO);
+                        raw_t.c_lflag &= ~(ICANON | ECHO | ISIG); // Ctrl+C arrives as byte 3
                         tcsetattr(STDIN_FILENO, TCSANOW, &raw_t);
 
                         char key = 0;
@@ -304,6 +324,13 @@ int Shell::run_interactive(std::istream& in, std::ostream& out, std::ostream& er
 
                         tcsetattr(STDIN_FILENO, TCSANOW, &orig_t);
 
+                        if (n > 0 && key == 3) { // Ctrl+C: run neither, drop the rest of a block
+                            out << "^C\n";
+                            out.flush();
+                            pending.clear();
+                            last_exit = 128 + SIGINT;
+                            continue;
+                        }
                         if (n > 0 && (key == 'y' || key == 'Y' || key == '\r' || key == '\n')) {
                             line = suggested_cmd;
                             trimmed = suggested_cmd;
@@ -330,6 +357,7 @@ int Shell::run_interactive(std::istream& in, std::ostream& out, std::ostream& er
         } else if (status >= 0 && !trimmed.empty()) executor_.push_history(line);
 
         if (executor_.exit_requested()) return executor_.exit_code();
+        if (last_exit == 128 + SIGINT) pending.clear(); // Ctrl+C stops the whole block
 
         if (is_real_interactive && !trimmed.empty()) {
             dev::GitHubIntegration::on_post_command_hint(trimmed, status);

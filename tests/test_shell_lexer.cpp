@@ -106,3 +106,32 @@ MTEST(lexer_stderr_redirect_only_at_token_boundary) {
     ASSERT_EQ(word_text(toks[1].word), std::string("file2"));
     ASSERT_TRUE(toks[2].type == TokenType::RedirOut);
 }
+
+// ---- Pasted multi-line blocks ----------------------------------------------
+
+MTEST(split_commands_keeps_one_command_per_line) {
+    auto c = split_commands("git clone x\n\n# note\ncd x   # go in\nkind --version");
+    ASSERT_EQ(c.size(), 3UL);
+    ASSERT_EQ(c[0], std::string("git clone x"));
+    ASSERT_EQ(c[1], std::string("cd x"));
+    ASSERT_EQ(c[2], std::string("kind --version"));
+}
+
+MTEST(split_commands_joins_continuations_and_keeps_quotes) {
+    auto c = split_commands("docker run \\\n  -it x\na &&\n b\ngit commit -m \"one\n# two\"\necho a#b $(echo 1\n)");
+    ASSERT_EQ(c.size(), 4UL);
+    ASSERT_EQ(c[0], std::string("docker run   -it x"));
+    ASSERT_EQ(c[1], std::string("a &&  b"));
+    ASSERT_EQ(c[2], std::string("git commit -m \"one\n# two\""));
+    ASSERT_EQ(c[3], std::string("echo a#b $(echo 1\n)"));
+}
+
+MTEST(needs_posix_shell_detects_unsupported_syntax) {
+    ASSERT_TRUE(needs_posix_shell("cat <<EOF | kind create cluster --config=-\na: b\nEOF"));
+    ASSERT_TRUE(needs_posix_shell("if [ -d x ]; then\n rm x\nfi"));
+    ASSERT_TRUE(needs_posix_shell("true\nVERSION=1.2\necho $VERSION"));
+    ASSERT_TRUE(needs_posix_shell("f() {\n echo\n}"));
+    ASSERT_FALSE(needs_posix_shell("git clone x\ncd x && make\nkind --version"));
+    ASSERT_FALSE(needs_posix_shell("echo \"a << b; if x\"\nexport A=1 # for x\ncmd --k=v"));
+    ASSERT_EQ(single_quote("it's"), std::string("'it'\\''s'"));
+}

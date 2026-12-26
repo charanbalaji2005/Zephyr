@@ -48,3 +48,11 @@ MTEST(github_integration_repo_and_hints) {
     std::cout.rdbuf(orig_buf);
 }
 
+
+MTEST(github_auth_status_parsing) {
+    ASSERT_EQ(GitHubIntegration::parse_auth_status(
+                  "github.com\n  \xE2\x9C\x93 Logged in to github.com account octo-cat (/x/hosts.yml)\n  - Active account: true\n"),
+              std::string("octo-cat"));
+    ASSERT_EQ(GitHubIntegration::parse_auth_status("You are not logged into any GitHub hosts."), std::string(""));
+    ASSERT_EQ(GitHubIntegration::parse_auth_status("X Failed to log in to github.com account octo-cat (keyring)"), std::string(""));
+}

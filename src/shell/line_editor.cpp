@@ -13,6 +13,7 @@
 #include "../core/art_gallery.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -42,7 +43,9 @@ struct RawModeScope {
         if (isatty(STDIN_FILENO)) {
             if (tcgetattr(STDIN_FILENO, &original_termios) == 0) {
                 struct termios raw = original_termios;
-                raw.c_lflag &= ~(ICANON | ECHO);
+                // ISIG off: the shell ignores SIGINT, so Ctrl+C must reach
+                // read_line() as a byte (3) instead of becoming a signal.
+                raw.c_lflag &= ~(ICANON | ECHO | ISIG);
                 raw.c_cc[VMIN] = 1;
                 raw.c_cc[VTIME] = 0;
                 if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0) {
@@ -130,39 +133,225 @@ static std::string bg_rgb(int r, int g, int b) {
     return buf;
 }
 
-// Renders prompt + user_input + dim ghost suffix in one line.
-// cursor_pos is the position within user_input (0-based).
-static void render_prompt_with_suggestion(
-    std::ostream& out,
-    const std::string& prompt,
-    const std::string& user_input,
-    const std::string& suggestion_suffix,
-    int cursor_pos
-) {
-    out << "\r\033[K" << prompt << "\033[0m" << user_input;
+// ─── UTF-8 / cursor helpers (positions are byte offsets into the line) ──────
 
-    if (!suggestion_suffix.empty()) {
-        // Dim ghost color: dark grey, dim attribute
-        out << "\033[38;2;85;95;115;2m" << suggestion_suffix << "\033[0m";
+bool is_continuation(char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; }
+
+int prev_char(const std::string& s, int pos) {
+    if (pos <= 0) return 0;
+    --pos;
+    while (pos > 0 && is_continuation(s[pos])) --pos;
+    return pos;
+}
+
+int next_char(const std::string& s, int pos) {
+    const int n = static_cast<int>(s.size());
+    if (pos >= n) return n;
+    ++pos;
+    while (pos < n && is_continuation(s[pos])) ++pos;
+    return pos;
+}
+
+// Columns taken by the character starting at s[i]: wide for CJK and emoji.
+int char_cols(const std::string& s, std::size_t i) {
+    const auto b = [&](std::size_t k) { return i + k < s.size() ? static_cast<unsigned char>(s[i + k]) & 0x3Fu : 0u; };
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    unsigned cp = c;
+    if (c >= 0xF0) cp = ((c & 0x07u) << 18) | (b(1) << 12) | (b(2) << 6) | b(3);
+    else if (c >= 0xE0) cp = ((c & 0x0Fu) << 12) | (b(1) << 6) | b(2);
+    else if (c >= 0xC0) cp = ((c & 0x1Fu) << 6) | b(1);
+    if ((cp >= 0x0300 && cp <= 0x036F) || cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F)) return 0;
+    const bool wide = (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) ||
+                      (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+                      (cp >= 0xFE30 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF60) ||
+                      (cp >= 0x1F300 && cp <= 0x1F64F) || (cp >= 0x1F900 && cp <= 0x1F9FF) ||
+                      (cp >= 0x20000 && cp <= 0x3FFFD);
+    return wide ? 2 : 1;
+}
+
+int terminal_columns() {
+    struct winsize ws{};
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) return ws.ws_col;
+    return 80;
+}
+
+// Columns of a prompt, ignoring its SGR color sequences.
+int prompt_columns(const std::string& prompt) {
+    int cols = 0;
+    for (std::size_t i = 0; i < prompt.size();) {
+        if (prompt[i] == '\033') {
+            while (i < prompt.size() && prompt[i] != 'm') ++i;
+            ++i;
+            continue;
+        }
+        cols += char_cols(prompt, i);
+        i = static_cast<std::size_t>(next_char(prompt, static_cast<int>(i)));
+    }
+    return cols;
+}
+
+// Draws prompt + input + ghost suggestion over as many rows as needed, for
+// input containing newlines as well as input wider than the terminal, and
+// remembers where the cursor is so the next draw starts from the top row.
+class InputRenderer {
+public:
+    InputRenderer(std::ostream& out, const std::string& prompt)
+        : out_(out), prompt_(prompt), indent_(prompt_columns(prompt)) {}
+
+    void draw(const std::string& input, const std::string& suggestion, int cursor_pos) {
+        const int cols = terminal_columns();
+        std::string buf;
+        if (cursor_row_ > 0) buf += "\033[" + std::to_string(cursor_row_) + "A";
+        buf += "\r\033[J" + prompt_ + "\033[0m";
+
+        int row = 0, col = indent_, cur_row = 0, cur_col = indent_;
+        auto put = [&](const std::string& text, bool track_cursor) {
+            for (std::size_t i = 0; i <= text.size();) {
+                if (track_cursor && static_cast<int>(i) == cursor_pos) { cur_row = row; cur_col = col; }
+                if (i == text.size()) break;
+                const std::size_t n = static_cast<std::size_t>(next_char(text, static_cast<int>(i)));
+                if (text[i] == '\n') {
+                    // Continuation rows line up under the first one.
+                    buf += "\r\n" + std::string(static_cast<std::size_t>(indent_), ' ');
+                    ++row;
+                    col = indent_;
+                } else {
+                    const bool tab = text[i] == '\t';
+                    const int w = tab ? 1 : char_cols(text, i);
+                    for (int k = 0; k < (tab ? 4 : 1); ++k) {
+                        if (col + w > cols) { ++row; col = 0; } // the terminal wraps by itself
+                        if (tab) buf += ' ';
+                        else buf.append(text, i, n - i);
+                        col += w;
+                    }
+                }
+                i = n;
+            }
+        };
+        put(input, true);
+        if (!suggestion.empty()) {
+            buf += "\033[38;2;85;95;115;2m";
+            put(suggestion, false);
+            buf += "\033[0m";
+        }
+        // A full last row leaves the wrap pending; force it so rows add up.
+        if (col >= cols) { buf += "\r\n"; ++row; col = 0; }
+        if (cur_col >= cols) { ++cur_row; cur_col = 0; }
+
+        last_row_ = row;
+        cursor_row_ = row;
+        cursor_col_ = col;
+        move_to(buf, cur_row, cur_col);
+        out_ << buf;
+        out_.flush();
     }
 
-    int input_len = static_cast<int>(user_input.size());
-    int back = input_len - cursor_pos;
-    if (!suggestion_suffix.empty()) back += static_cast<int>(suggestion_suffix.size());
-    if (back > 0) {
-        out << "\033[" << back << "D";
+    // Leaves the cursor below the input, ready for command output.
+    void finish(const std::string& input) {
+        draw(input, "", static_cast<int>(input.size()));
+        out_ << "\r\n";
+        out_.flush();
+        reset();
     }
-    out.flush();
+
+    // Runs `draw_menu` with the cursor on the last input row; it must come
+    // back to that row. The next draw() erases whatever it printed.
+    template <typename Fn>
+    void below(Fn draw_menu) {
+        const int row = cursor_row_, col = cursor_col_;
+        std::string buf;
+        move_to(buf, last_row_, 0);
+        out_ << buf;
+        draw_menu();
+        buf.clear();
+        move_to(buf, row, col);
+        out_ << buf;
+        out_.flush();
+    }
+
+    void reset() { cursor_row_ = cursor_col_ = last_row_ = 0; }
+
+private:
+    void move_to(std::string& buf, int row, int col) {
+        if (row < cursor_row_) buf += "\033[" + std::to_string(cursor_row_ - row) + "A";
+        if (row > cursor_row_) buf += "\033[" + std::to_string(row - cursor_row_) + "B";
+        buf += "\r";
+        if (col > 0) buf += "\033[" + std::to_string(col) + "C";
+        cursor_row_ = row;
+        cursor_col_ = col;
+    }
+
+    std::ostream& out_;
+    const std::string& prompt_;
+    int indent_;
+    int cursor_row_ = 0, cursor_col_ = 0, last_row_ = 0;
+};
+
+// Word characters for Ctrl+Left/Right; UTF-8 bytes count as letters.
+bool is_word_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || (static_cast<unsigned char>(c) & 0x80);
+}
+
+std::string strip_colors(const std::string& s) {
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\033') { while (i < s.size() && s[i] != 'm') ++i; }
+        else out.push_back(s[i]);
+    }
+    return out;
+}
+
+// ─── Escape sequences ─────────────────────────────────────────────────────────
+
+struct EscapeSequence {
+    std::string params;  // "1;5" in ESC [ 1 ; 5 D
+    char final_byte = 0; // 'D'; 0 if the input ended early
+    int number() const { return std::atoi(params.c_str()); }
+    // Ctrl, Alt or any combination other than plain Shift: "word" movement.
+    bool by_word() const {
+        const auto semi = params.find(';');
+        if (semi == std::string::npos) return false;
+        const int mods = std::atoi(params.c_str() + semi + 1) - 1;
+        return mods > 0 && (mods & (2 | 4)) != 0;
+    }
+};
+
+// Reads the rest of a CSI sequence (after ESC [). Always consumes it up to its
+// final byte, so an unsupported key can never leak characters into the line.
+EscapeSequence read_csi() {
+    EscapeSequence seq;
+    char ch = 0;
+    while (read(STDIN_FILENO, &ch, 1) > 0) {
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        if (uc >= 0x40 && uc <= 0x7E) { seq.final_byte = ch; break; }
+        if (seq.params.size() < 64) seq.params.push_back(ch);
+    }
+    return seq;
+}
+
+// Reads a bracketed paste up to its ESC [ 201 ~ terminator.
+std::string read_paste() {
+    static const std::string kEnd = "\033[201~";
+    std::string text;
+    char ch = 0;
+    while (read(STDIN_FILENO, &ch, 1) > 0) {
+        text.push_back(ch);
+        if (text.size() >= kEnd.size() && text.compare(text.size() - kEnd.size(), kEnd.size(), kEnd) == 0) {
+            text.resize(text.size() - kEnd.size());
+            break;
+        }
+    }
+    return text;
 }
 
 // ─── Tab Completion Menu ─────────────────────────────────────────────────────
 
-static int draw_completion_menu(
+static void draw_completion_menu(
     std::ostream& out,
     const std::vector<std::string>& candidates,
     int max_show = 8
 ) {
-    if (candidates.empty()) return 0;
+    if (candidates.empty()) return;
 
     int show = std::min(static_cast<int>(candidates.size()), max_show);
     int lines = 0;
@@ -191,16 +380,6 @@ static int draw_completion_menu(
     }
 
     out << "\033[" << lines << "A\r";
-    out.flush();
-    return lines;
-}
-
-static void clear_completion_menu(std::ostream& out, int lines_drawn) {
-    if (lines_drawn <= 0) return;
-    for (int i = 0; i < lines_drawn; ++i) {
-        out << "\n\033[2K\r";
-    }
-    out << "\033[" << lines_drawn << "A\r";
     out.flush();
 }
 
@@ -407,6 +586,36 @@ void LineEditor::clear_history_preview(std::ostream& out, int lines_drawn) {
     out.flush();
 }
 
+std::string LineEditor::normalize_paste(const std::string& raw) {
+    std::string text;
+    text.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (c == '\r') {
+            text.push_back('\n');
+            if (i + 1 < raw.size() && raw[i + 1] == '\n') ++i;
+        } else if (c == 0xC2 && i + 1 < raw.size() && static_cast<unsigned char>(raw[i + 1]) == 0xA0) {
+            text.push_back(' '); // web pages use no-break spaces for indentation
+            ++i;
+        } else if (c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7F)) {
+            text.push_back(raw[i]);
+        }
+    }
+    while (!text.empty() && text.back() == '\n') text.pop_back();
+    text.erase(0, std::min(text.find_first_not_of('\n'), text.size()));
+
+    // Docs often show commands as "$ cmd": drop that prompt from each line.
+    if (text.rfind("$ ", 0) == 0) {
+        std::string stripped;
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if ((i == 0 || text[i - 1] == '\n') && text.compare(i, 2, "$ ") == 0) { ++i; continue; }
+            stripped.push_back(text[i]);
+        }
+        text = std::move(stripped);
+    }
+    return text;
+}
+
 std::string LineEditor::read_line(
     std::istream& in,
     std::ostream& out,
@@ -432,10 +641,10 @@ std::string LineEditor::read_line(
     std::string current_suggestion;
     int cursor_pos = 0;
     int history_idx = static_cast<int>(history.size());
-    int completion_lines_drawn = 0;
+    InputRenderer renderer(out, prompt);
 
     auto update_suggestion = [&]() {
-        if (current_line.empty()) {
+        if (current_line.empty() || current_line.find('\n') != std::string::npos) {
             current_suggestion = "";
             return;
         }
@@ -443,12 +652,18 @@ std::string LineEditor::read_line(
     };
 
     auto redraw = [&]() {
-        if (completion_lines_drawn > 0) {
-            clear_completion_menu(out, completion_lines_drawn);
-            completion_lines_drawn = 0;
-        }
         std::string suffix = AutosuggestEngine::get_suggestion_suffix(current_line, current_suggestion);
-        render_prompt_with_suggestion(out, prompt, current_line, suffix, cursor_pos);
+        renderer.draw(current_line, suffix, cursor_pos);
+    };
+
+    auto word_left = [&]() {
+        while (cursor_pos > 0 && !is_word_char(current_line[cursor_pos - 1])) --cursor_pos;
+        while (cursor_pos > 0 && is_word_char(current_line[cursor_pos - 1])) --cursor_pos;
+    };
+    auto word_right = [&]() {
+        const int n = static_cast<int>(current_line.size());
+        while (cursor_pos < n && !is_word_char(current_line[cursor_pos])) ++cursor_pos;
+        while (cursor_pos < n && is_word_char(current_line[cursor_pos])) ++cursor_pos;
     };
 
     redraw();
@@ -461,8 +676,7 @@ std::string LineEditor::read_line(
 
         // Enter / Return
         if (c == '\n' || c == '\r') {
-            out << "\r\033[K" << prompt << "\033[0m" << current_line << "\r\n";
-            out.flush();
+            renderer.finish(current_line);
             return current_line;
         }
 
@@ -478,6 +692,7 @@ std::string LineEditor::read_line(
 
         // Ctrl+C (Cancel)
         if (c == 3) {
+            renderer.draw(current_line, "", static_cast<int>(current_line.size()));
             out << "^C\r\n";
             out.flush();
             return "";
@@ -487,6 +702,7 @@ std::string LineEditor::read_line(
         if (c == 12) {
             out << "\033[H\033[2J\033[3J";
             out.flush();
+            renderer.reset();
             redraw();
             continue;
         }
@@ -496,7 +712,14 @@ std::string LineEditor::read_line(
             auto comps = AutosuggestEngine::get_tab_completions_for_line(current_line, cwd);
             if (!comps.empty()) {
                 if (comps.size() == 1) {
-                    current_line = comps[0];
+                    // Candidates are decorated for display ("<color><icon> name");
+                    // the name starts where the typed word does.
+                    const auto word_at = current_line.find_last_of(" \t\n") + 1; // npos + 1 == 0
+                    const std::string word = current_line.substr(word_at);
+                    const std::string name = strip_colors(comps[0]);
+                    const auto name_at = name.find(word);
+                    if (word.empty() || name_at == std::string::npos) continue;
+                    current_line.replace(word_at, std::string::npos, name.substr(name_at));
                     cursor_pos = static_cast<int>(current_line.size());
                     update_suggestion();
                     redraw();
@@ -507,7 +730,7 @@ std::string LineEditor::read_line(
                         std::string icon = dev::IconProvider::colored_icon_for_file(item, is_dir, false, ' ');
                         formatted.push_back(icon + item);
                     }
-                    completion_lines_drawn = draw_completion_menu(out, formatted, 9);
+                    renderer.below([&]() { draw_completion_menu(out, formatted, 9); });
                 }
             }
             continue;
@@ -516,8 +739,9 @@ std::string LineEditor::read_line(
         // Backspace / Delete
         if (c == 127 || c == 8) {
             if (cursor_pos > 0 && !current_line.empty()) {
-                current_line.erase(cursor_pos - 1, 1);
-                cursor_pos--;
+                const int from = prev_char(current_line, cursor_pos);
+                current_line.erase(from, cursor_pos - from);
+                cursor_pos = from;
                 update_suggestion();
                 redraw();
             }
@@ -533,168 +757,116 @@ std::string LineEditor::read_line(
                 continue;
             }
 
-            char seq[5] = {0};
-            if (read(STDIN_FILENO, &seq[0], 1) <= 0) continue;
+            char kind = 0;
+            if (read(STDIN_FILENO, &kind, 1) <= 0) continue;
+            EscapeSequence seq;
+            if (kind == '[') {
+                seq = read_csi();
+            } else if (kind == 'O') { // application cursor keys: ESC O A
+                if (read(STDIN_FILENO, &seq.final_byte, 1) <= 0) continue;
+            } else {
+                if (kind == 'b') { word_left(); redraw(); }  // Alt+B
+                if (kind == 'f') { word_right(); redraw(); } // Alt+F
+                continue;
+            }
 
-            if (seq[0] == '[') {
-                if (read(STDIN_FILENO, &seq[1], 1) <= 0) continue;
+            // Home/End/Delete also come in the "number ~" form.
+            char key = seq.final_byte;
+            if (key == '~') {
+                switch (seq.number()) {
+                    case 1: case 7: key = 'H'; break;
+                    case 4: case 8: key = 'F'; break;
+                    case 200: key = 'p'; break; // bracketed paste
+                    case 3: key = 'x'; break;   // Delete
+                    default: break;
+                }
+            } else if (key == 'p' || key == 'x') {
+                continue; // real sequences with these finals are not keys
+            }
 
-                // Up Arrow
-                if (seq[1] == 'A') {
-                    if (history_idx == static_cast<int>(history.size())) {
-                        original_line = current_line;
-                    }
+            const int line_end = static_cast<int>(current_line.size());
+            switch (key) {
+                case 'A': // Up: older history
                     if (history_idx > 0) {
-                        history_idx--;
-                        current_line = history[history_idx];
+                        if (history_idx == static_cast<int>(history.size())) original_line = current_line;
+                        current_line = history[--history_idx];
                         cursor_pos = static_cast<int>(current_line.size());
                         update_suggestion();
                         redraw();
                     }
-                    continue;
-                }
-
-                // Down Arrow
-                if (seq[1] == 'B') {
-                    if (history_idx < static_cast<int>(history.size()) - 1) {
-                        history_idx++;
-                        current_line = history[history_idx];
-                        cursor_pos = static_cast<int>(current_line.size());
-                        update_suggestion();
-                        redraw();
-                    } else if (history_idx == static_cast<int>(history.size()) - 1) {
-                        history_idx = static_cast<int>(history.size());
-                        current_line = original_line;
+                    break;
+                case 'B': // Down: newer history, then the line being typed
+                    if (history_idx < static_cast<int>(history.size())) {
+                        ++history_idx;
+                        current_line = history_idx == static_cast<int>(history.size()) ? original_line
+                                                                                       : history[history_idx];
                         cursor_pos = static_cast<int>(current_line.size());
                         update_suggestion();
                         redraw();
                     }
-                    continue;
-                }
-
-                // Right Arrow -> Accept suggestion or move cursor
-                if (seq[1] == 'C') {
-                    if (cursor_pos == static_cast<int>(current_line.size()) && !current_suggestion.empty()) {
-                        current_line = current_suggestion;
+                    break;
+                case 'C': // Right: move, or accept the suggestion at the end of the line
+                    if (cursor_pos < line_end) {
+                        if (seq.by_word()) word_right();
+                        else cursor_pos = next_char(current_line, cursor_pos);
+                        redraw();
+                    } else if (!current_suggestion.empty()) {
+                        current_line = seq.by_word()
+                            ? AutosuggestEngine::accept_next_word(current_line, current_suggestion)
+                            : current_suggestion;
                         cursor_pos = static_cast<int>(current_line.size());
                         update_suggestion();
                         redraw();
-                    } else if (cursor_pos < static_cast<int>(current_line.size())) {
-                        cursor_pos++;
-                        redraw();
                     }
-                    continue;
-                }
-
-                // Left Arrow
-                if (seq[1] == 'D') {
-                    if (cursor_pos > 0) {
-                        cursor_pos--;
-                        redraw();
-                    }
-                    continue;
-                }
-
-                // Home
-                if (seq[1] == 'H' || seq[1] == '1') {
+                    break;
+                case 'D': // Left
+                    if (seq.by_word()) word_left();
+                    else cursor_pos = prev_char(current_line, cursor_pos);
+                    redraw();
+                    break;
+                case 'H': // Home
                     cursor_pos = 0;
                     redraw();
-                    continue;
-                }
-
-                // End -> Accept suggestion
-                if (seq[1] == 'F' || seq[1] == '4') {
-                    if (!current_suggestion.empty()) {
-                        current_line = current_suggestion;
-                    }
+                    break;
+                case 'F': // End: also accepts the suggestion
+                    if (!current_suggestion.empty()) current_line = current_suggestion;
                     cursor_pos = static_cast<int>(current_line.size());
                     update_suggestion();
                     redraw();
-                    continue;
-                }
-
-                // Bracketed paste: \033[200~ ... \033[201~
-                if (seq[1] == '2') {
-                    std::string tail;
-                    char ch = 0;
-                    while (tail.size() < 8 && read(STDIN_FILENO, &ch, 1) > 0) {
-                        tail.push_back(ch);
-                        if (static_cast<unsigned char>(ch) >= 0x40 && static_cast<unsigned char>(ch) <= 0x7E) {
-                            break;
-                        }
+                    break;
+                case 'x': // Delete
+                    if (cursor_pos < line_end) {
+                        current_line.erase(cursor_pos, next_char(current_line, cursor_pos) - cursor_pos);
+                        update_suggestion();
+                        redraw();
                     }
-                    if (tail == "00~") {
-                        std::string pasted;
-                        constexpr char kEnd[] = "\033[201~";
-                        constexpr std::size_t kEndLen = sizeof(kEnd) - 1;
-                        while (read(STDIN_FILENO, &ch, 1) > 0) {
-                            pasted.push_back(ch);
-                            if (pasted.size() >= kEndLen &&
-                                pasted.compare(pasted.size() - kEndLen, kEndLen, kEnd) == 0) {
-                                pasted.resize(pasted.size() - kEndLen);
-                                break;
-                            }
-                        }
-                        // Strip trailing newlines and collapse internal newlines to single
-                        // spaces so multi-line pastes stay on one line and never auto-run.
-                        while (!pasted.empty() && (pasted.back() == '\n' || pasted.back() == '\r')) {
-                            pasted.pop_back();
-                        }
-                        std::string sanitized;
-                        sanitized.reserve(pasted.size());
-                        bool prev_space = false;
-                        for (std::size_t i = 0; i < pasted.size(); ++i) {
-                            unsigned char uc = static_cast<unsigned char>(pasted[i]);
-                            if (uc == '\r' || uc == '\n') {
-                                if (uc == '\r' && i + 1 < pasted.size() && pasted[i + 1] == '\n') ++i;
-                                if (!prev_space && !sanitized.empty()) {
-                                    sanitized.push_back(' ');
-                                    prev_space = true;
-                                }
-                                continue;
-                            }
-                            if (uc == '\t') {
-                                sanitized.push_back(' ');
-                                prev_space = true;
-                                continue;
-                            }
-                            if (uc < 0x20 || uc == 0x7F) continue;
-                            sanitized.push_back(static_cast<char>(uc));
-                            prev_space = (uc == ' ');
-                        }
-                        if (!sanitized.empty()) {
-                            current_line.insert(static_cast<std::size_t>(cursor_pos), sanitized);
-                            cursor_pos += static_cast<int>(sanitized.size());
-                            update_suggestion();
-                            redraw();
-                        }
-                    }
-                    continue;
+                    break;
+                case 'p': { // Paste: inserted as-is, newlines included; runs only on Enter
+                    const std::string text = LineEditor::normalize_paste(read_paste());
+                    if (text.empty()) break;
+                    current_line.insert(static_cast<std::size_t>(cursor_pos), text);
+                    cursor_pos += static_cast<int>(text.size());
+                    update_suggestion();
+                    redraw();
+                    break;
                 }
-
-                // Ctrl+Right: \033[1;5C
-                if (seq[1] == '1') {
-                    char extra[3] = {0};
-                    if (read(STDIN_FILENO, &extra[0], 1) > 0 && extra[0] == ';' &&
-                        read(STDIN_FILENO, &extra[1], 1) > 0 && extra[1] == '5' &&
-                        read(STDIN_FILENO, &extra[2], 1) > 0 && extra[2] == 'C') {
-                        if (!current_suggestion.empty()) {
-                            current_line = AutosuggestEngine::accept_next_word(current_line, current_suggestion);
-                            cursor_pos = static_cast<int>(current_line.size());
-                            update_suggestion();
-                            redraw();
-                        }
-                    }
-                    continue;
-                }
+                default: break;
             }
             continue;
         }
 
         // Printable Character
         if (static_cast<unsigned char>(c) >= 32) {
-            current_line.insert(cursor_pos, 1, c);
-            cursor_pos++;
+            std::string ch(1, c);
+            // Take a multi-byte UTF-8 character as a whole.
+            const unsigned char lead = static_cast<unsigned char>(c);
+            for (int left = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : lead >= 0xC0 ? 1 : 0; left > 0; --left) {
+                char more = 0;
+                if (read(STDIN_FILENO, &more, 1) <= 0) break;
+                ch.push_back(more);
+            }
+            current_line.insert(static_cast<std::size_t>(cursor_pos), ch);
+            cursor_pos += static_cast<int>(ch.size());
             update_suggestion();
             redraw();
         }
